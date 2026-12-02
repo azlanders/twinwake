@@ -1,0 +1,13 @@
+{
+  "name": "twinwake-bench22",
+  "version": "1.4.0",
+  "license": "MIT",
+  "type": "module",
+  "description": "Hybrid conversational memory library.",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "test": "node --test tests/test_core.mjs tests/test_worker_r6.mjs tests/test_worker_r7.mjs tests/test_worker_r8.mjs tests/test_worker_r9.mjs tests/test_worker_r10.mjs tests/test_worker_r11.mjs tests/test_worker_r14.mjs tests/test_worker_r15.mjs"
+  }
+}

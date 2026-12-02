@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "twinwake"
+version = "1.4.0"
+description = "Hybrid conversational memory library."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+twinwake = "twinwake.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["twinwake*"]
