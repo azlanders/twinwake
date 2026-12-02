@@ -31,7 +31,7 @@ test('r18 mode flags, short-persona inheritance, and stageAAppendCap defaults', 
   assert.equal(eng16.cfg.isR18, false)
   assert.equal(eng16.cfg.isR18StageA, false)
 
-  const eng18 = new MnemonicEngine()
+  const eng18 = new MnemonicEngine({ mode: 'v22-r18' })
   assert.equal(eng18.cfg.mode, 'v22-r18')
   assert.equal(eng18.cfg.isR16, true)
   assert.equal(eng18.cfg.isR17, true)

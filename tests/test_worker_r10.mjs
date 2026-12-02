@@ -134,7 +134,7 @@ test('v22-r10 Long two-pass rescue-anchor digest, zero-contamination 4-slot veri
 })
 
 test('v0.10.1 R10.1-N1..N3, M1..M2 book-title chain & 35m Long window, and epistemic plan guard', () => {
-  assert.equal(ENGINE_VERSION, '1.7.0')
+  assert.equal(ENGINE_VERSION, '1.8.1')
 
   // R10.1-N1: companion due record keeps linked meal/entity turns and drops unrelated side chores
   assert.equal(

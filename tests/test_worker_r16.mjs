@@ -23,10 +23,10 @@ function makeLongPersonaHistory(count, padLen = 140) {
   return out
 }
 
-test('r16 default mode inheritance, version 1.7.0, and H-C OFF by default', () => {
-  assert.equal(ENGINE_VERSION, '1.7.0')
+test('r16 default mode inheritance, version 1.8.0, and H-C OFF by default', () => {
+  assert.equal(ENGINE_VERSION, '1.8.1')
   const eng = new MnemonicEngine()
-  assert.equal(eng.cfg.mode, 'v22-r18')
+  assert.equal(eng.cfg.mode, 'v22-r18-1')
   assert.equal(eng.cfg.isR17, true)
   assert.equal(eng.cfg.isR16, true)
   assert.equal(eng.cfg.isR15, true)

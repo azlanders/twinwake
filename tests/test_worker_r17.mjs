@@ -36,10 +36,10 @@ function makeLongHistory(count = 16, padLen = 150) {
   return out
 }
 
-test('r17 mode v22-r17, default v22-r18 version 1.7.0, and inheritance from r16', () => {
-  assert.equal(ENGINE_VERSION, '1.7.0')
+test('r17 mode v22-r17, default v22-r19 version 1.8.0, and inheritance from r16', () => {
+  assert.equal(ENGINE_VERSION, '1.8.1')
   const engDefault = new MnemonicEngine()
-  assert.equal(engDefault.cfg.mode, 'v22-r18')
+  assert.equal(engDefault.cfg.mode, 'v22-r18-1')
   const eng = new MnemonicEngine({ mode: 'v22-r17' })
   assert.equal(eng.cfg.mode, 'v22-r17')
   assert.equal(eng.cfg.isR17, true)

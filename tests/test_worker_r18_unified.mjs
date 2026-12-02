@@ -37,9 +37,11 @@ function makeShortTurns() {
   ]
 }
 
-test('v1.7.0 (v22-r18) unified flags across Main and Short persona configs', () => {
-  assert.equal(ENGINE_VERSION, '1.7.0')
-  const eng = new MnemonicEngine()
+test('v1.8.0 / v22-r18 unified flags across Main and Short persona configs', () => {
+  assert.equal(ENGINE_VERSION, '1.8.1')
+  const engDefault = new MnemonicEngine()
+  assert.equal(engDefault.cfg.mode, 'v22-r18-1')
+  const eng = new MnemonicEngine({ mode: 'v22-r18' })
   assert.equal(eng.cfg.mode, 'v22-r18')
   assert.equal(eng.cfg.isR17, true)
   assert.equal(eng.cfg.isR18, true)

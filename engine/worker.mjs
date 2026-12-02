@@ -520,8 +520,10 @@ export function resolveAllDates(text, atMs, { bareWeekday = true, bareLunarChu =
       const diff = WEEK_INDEX[m[1]] - curIdx
       const fwd = diff >= 0 ? diff : diff + 7
       const back = 7 - fwd
-      const isDeadlineCue = deadlineForward && (deadlineCueAfterRe.test(after) || deadlineCueBeforeRe.test(before))
-      const isObligCue = deadlineForward && obligCueAfterRe.test(after) && !pastActionAfterRe.test(after)
+      const hasPastCompletedCtx = /(?:上周|上礼拜|上星期|前几天|昨天|前天|那次|那天|那回|已经|刚|搬完|办完|考完|修好|去了|买完|交完|领了|拿了)/.test(before) ||
+        /^(?:已经|刚|那次|那天|那回|搬完|办完|考完|修好|去了|买完|交完|领了|拿了)/.test(after)
+      const isDeadlineCue = deadlineForward && !hasPastCompletedCtx && (deadlineCueAfterRe.test(after) || deadlineCueBeforeRe.test(before))
+      const isObligCue = deadlineForward && !hasPastCompletedCtx && obligCueAfterRe.test(after) && !pastActionAfterRe.test(after)
       let deltaDays
       if ((isDeadlineCue || isObligCue || futureCueAfterRe.test(after) || nextWeekBeforeRe.test(before)) && fwd > 0) {
         deltaDays = fwd
@@ -529,6 +531,8 @@ export function resolveAllDates(text, atMs, { bareWeekday = true, bareLunarChu =
         deltaDays = 0
       } else if (retroBeforeRe.test(before) || (retroAfterRe.test(after) && !/(?:要|多半|打算|准备|去)/.test(after)) || (pastActionAfterRe.test(after) && !/这周|下周|记得|别忘|提醒/.test(before + after))) {
         if (indefPastBeforeRe.test(before) || back < 1 || back > 6 || fwd === 0) continue
+        deltaDays = -back
+      } else if (hasPastCompletedCtx && !/这周|下周/.test(before + after) && back >= 1 && back <= 6) {
         deltaDays = -back
       } else {
         deltaDays = fwd <= back ? fwd : -back
@@ -1914,6 +1918,7 @@ export function validateEvidenceCardR17({
   selection,
   evidenceRecs,
   mustRecs = null,
+  privacyRecs = null,
   qStr,
   recentTurnsText = '',
   activeIndex = null,
@@ -1922,6 +1927,8 @@ export function validateEvidenceCardR17({
   deadlineForward = true,
   requireQuestionDirectLink = false,
   strictMust = false,
+  rejectStandingLink = false,
+  maxAvoidChars = 24,
 }) {
   const empty = { link: '', must: [], avoid: '', active: false }
   if (!selection || typeof selection !== 'object') return empty
@@ -1944,6 +1951,10 @@ export function validateEvidenceCardR17({
   })
   const turnFullList = buildTurnFull(evidenceRecs)
   const mustTurnList = Array.isArray(mustRecs) ? buildTurnFull(mustRecs) : turnFullList
+  const privTexts = Array.isArray(privacyRecs) && privacyRecs.length
+    ? buildTurnFull(privacyRecs).map((t) => t.hintedText).join('\n')
+    : ''
+  const nonPrivMustTexts = mustTurnList.map((t) => t.hintedText).join('\n')
 
   const maxRareDf = Math.max(25, Math.floor(0.05 * Math.max(1, Number(totalActiveRecords) || 1)))
   const maxLinkRareDf = requireQuestionDirectLink
@@ -1957,7 +1968,7 @@ export function validateEvidenceCardR17({
   }
 
   // 1) must[]: >= 0.6 char-bigram overlap with full text of a chosen turn, every digit-run present;
-  //    drop #ids; under strictMust (isR18) cap 3, validate against non-standing top picks, and reject conditional thresholds.
+  //    drop #ids; under strictMust (isR18+) cap 3, validate against non-standing/non-privacy top picks, and reject conditional thresholds.
   const validMust = []
   const seenMust = new Set()
   const mustCap = strictMust ? 3 : 4
@@ -1969,6 +1980,7 @@ export function validateEvidenceCardR17({
       const hasCond = R17_COND_QUALIFIER_RE.test(cleaned)
       if (strictMust && (hasCond || /(?:连着.{0,4}天|连续.{0,4}天|满.{0,4}天)/.test(cleaned))) continue
       const digitRuns = cleaned.match(/\d+/g) || []
+      if (privTexts && digitRuns.some((d) => privTexts.includes(d) && !nonPrivMustTexts.includes(d))) continue
       const fullBgs = extractCharBigramsR17(cleaned)
       const subClean = hasCond ? cleaned.replace(R17_COND_CONNECTOR_STRIP_RE, '').trim() : ''
       const subBgs = (hasCond && subClean.length >= 2) ? extractCharBigramsR17(subClean) : []
@@ -2005,23 +2017,26 @@ export function validateEvidenceCardR17({
     }
   }
 
-  // 2) link: under requireQuestionDirectLink (isR18), must share >= 1 rare corpus-IDF bigram directly with qStr.
+  // 2) link: under requireQuestionDirectLink (isR18+), must share >= 1 rare corpus-IDF bigram directly with qStr.
   let validLink = ''
   if (turnFullList.length > 0) {
     const cleanedLink = cleanTagIds(rawLink)
+    const linkHasStandingDistort = rejectStandingLink && /(?:破例|例外|叫我|喊我|称呼|触发.*叫|上班.*叫|下班.*叫)/.test(cleanedLink)
     if (
       cleanedLink.length >= 4 &&
       cleanedLink.length <= 56 &&
-      !R17_EMPTY_LINK_RE.test(cleanedLink)
+      !R17_EMPTY_LINK_RE.test(cleanedLink) &&
+      !linkHasStandingDistort
     ) {
       const ctxText = requireQuestionDirectLink ? String(qStr || '') : `${qStr || ''}\n${recentTurnsText || ''}`
-      const allAllowedForDigits = `${turnFullList.map((t) => t.hintedText).join('\n')}\n${qStr || ''}\n${recentTurnsText || ''}\n${clockStr || ''}`
+      const nonPrivTurnList = rejectStandingLink ? turnFullList.filter((tf) => !tf.rec?.privacyGuard) : turnFullList
+      const allAllowedForDigits = `${nonPrivTurnList.map((t) => t.hintedText).join('\n')}\n${qStr || ''}\n${recentTurnsText || ''}\n${clockStr || ''}`
       const linkDigits = cleanedLink.match(/\d+/g) || []
       const digitsOk = linkDigits.every((d) => allAllowedForDigits.includes(d))
-      if (digitsOk) {
+      if (digitsOk && nonPrivTurnList.length > 0) {
         const linkBgs = [...new Set(extractCharBigramsR17(cleanedLink))].filter((bg) => isRareContentGram(bg, maxLinkRareDf))
         const ctxBgSet = new Set(extractCharBigramsR17(ctxText))
-        const sharesTurn = linkBgs.some((bg) => turnFullList.some((tf) => tf.bgSet.has(bg)))
+        const sharesTurn = linkBgs.some((bg) => nonPrivTurnList.some((tf) => tf.bgSet.has(bg)))
         const sharesCtx = linkBgs.some((bg) => ctxBgSet.has(bg))
         if (sharesTurn && sharesCtx) {
           validLink = cleanedLink
@@ -2030,12 +2045,12 @@ export function validateEvidenceCardR17({
     }
   }
 
-  // 3) avoid: <= 24 chars, no digits.
+  // 3) avoid: <= maxAvoidChars, no digits.
   let validAvoid = ''
   const cleanedAvoid = cleanTagIds(rawAvoid)
   if (
     cleanedAvoid.length >= 2 &&
-    cleanedAvoid.length <= 24 &&
+    cleanedAvoid.length <= maxAvoidChars &&
     !/\d/.test(cleanedAvoid) &&
     !R17_EMPTY_AVOID_RE.test(cleanedAvoid)
   ) {
@@ -2265,19 +2280,26 @@ function resolveStageAAppendProfileR18(capCfg, isAgg) {
           overflow: ['A', 'B', 'D', 'L'],
         }
   }
+  if (norm === 'short-lean' || norm === 8) {
+    return isAgg
+      ? { cap: 18, quotas: { L: 8, B: 4, A: 4, D: 2 }, order: ['L', 'B', 'A', 'D'], overflow: ['L', 'B', 'A', 'D'] }
+      : { cap: 8, quotas: { A: 4, B: 2, L: 1, D: 1 }, order: ['A', 'B', 'L', 'D'], overflow: ['A', 'B', 'D', 'L'] }
+  }
   // Default: R17-4S-LEAN (+12 non-agg / +22 agg; A5+B4+L1+D2)
   return isAgg
     ? { cap: 22, quotas: { L: 10, B: 5, A: 3, D: 2 }, order: ['L', 'B', 'A', 'D'], overflow: ['L', 'B', 'A', 'D'] }
     : { cap: 12, quotas: { A: 5, B: 4, L: 1, D: 2 }, order: ['A', 'B', 'L', 'D'], overflow: ['A', 'B', 'D', 'L'] }
 }
 
-export const ENGINE_VERSION = '1.7.0'
+export const ENGINE_VERSION = '1.8.1'
 
 export class MnemonicEngine {
   constructor(config = {}) {
-    const mode = config.mode || 'v22-r18'
+    const mode = config.mode || 'v22-r18-1'
     const isLegacy = mode === 'legacy'
-    const isR18 = mode === 'v22-r18'
+    const isR19 = mode === 'v22-r19'
+    const isR19Nat = mode === 'v22-r19' || mode === 'v22-r18-1'
+    const isR18 = mode === 'v22-r18' || mode === 'v22-r18-1' || isR19
     const isR17 = mode === 'v22-r17' || isR18
     const isR16 = mode === 'v22-r16' || isR17
     const isR15 = mode === 'v22-r15' || isR16
@@ -2314,6 +2336,8 @@ export class MnemonicEngine {
       isR16,
       isR17,
       isR18,
+      isR19,
+      isR19Nat,
       isR18StageA: config.isR18StageA !== undefined ? Boolean(config.isR18StageA) : Boolean(isR18),
       stageAAppendCap: config.stageAAppendCap !== undefined ? config.stageAAppendCap : 'lean',
       isR18Nat: config.isR18Nat !== undefined ? Boolean(config.isR18Nat) : Boolean(isR18),
@@ -2378,6 +2402,8 @@ export class MnemonicEngine {
           isR16,
           isR17,
           isR18,
+          isR19,
+          isR19Nat,
           supersetAppendR15: config.supersetAppendR15 !== undefined ? Boolean(config.supersetAppendR15) : Boolean(isR15),
           superPoolR14: config.shortSuperPool !== undefined ? Boolean(config.shortSuperPool) : Boolean(!isR14_1),
           fuseSlots: config.shortFuse !== undefined
@@ -3446,7 +3472,9 @@ export class MnemonicEngine {
     const asksScheduleOrAvail = isR4 && /(?:有安排|有事|有空|约我|能去|冲突|免打扰|几点.*合适|每天早上|周末.*照发|周[一二三四五六日天](?:晚|上午|下午))/.test(qStr)
     const asksWorkVent = /单位|公司|上班|同事|领导|老板|客户|甲方|工作|加班|开会|业务|排队|烦死/.test(qStr)
     const isLunchTopic = /吃饭|午饭|吃着|下饭|闲聊|问.*点|吃啥/.test(qStr)
-    const asksRecommendPlace = this.cfg.isR2 && /推荐.{0,8}(?:店|馆|家|地方|吃)|挑[一两]家|去哪吃|吃一顿|犒劳/.test(qStr)
+    const asksRecommendPlace = this.cfg.isR19
+      ? /推荐.{0,8}(?:店|馆|家|地方|吃)|挑[一两]家|去哪吃|吃一顿|犒劳|下馆子|觅食|吃点(?:啥|好)|吃什么好|出去吃|找个?(?:地儿|地方)/.test(qStr)
+      : (this.cfg.isR2 && /推荐.{0,8}(?:店|馆|家|地方|吃)|挑[一两]家|去哪吃|吃一顿|犒劳/.test(qStr))
 
     const picked = []
     let hasWakeRule = false
@@ -3467,7 +3495,7 @@ export class MnemonicEngine {
         picked.push(rec)
       } else if (asksCallOrEncourage && /(?:上班|下班|工作日|周末|私下)[^。！？\n]{0,18}(?<!谁)(?:叫我|喊我|称呼)/.test(txt)) {
         picked.push(rec)
-      } else if (asksRecommendPlace && (nowTs - rec.createdAt) <= 40 * DAY && /(?:别给我|不要给我|先别)(?:推|推荐)/.test(txt)) {
+      } else if (asksRecommendPlace && (nowTs - rec.createdAt) <= (this.cfg.isR19 ? 75 * DAY : 40 * DAY) && /(?:别给我|不要给我|先别)(?:推|推荐)/.test(txt)) {
         picked.push(rec)
       } else if (this.cfg.isR3 && isDaytime && STANDING_RULE_R3_DAYTIME_RE.test(txt)) {
         const withinDeadline = sr.deadlineTs ? nowTs <= sr.deadlineTs + DAY : (nowTs - rec.createdAt) <= 35 * DAY
@@ -5755,7 +5783,10 @@ export class MnemonicEngine {
     recByTurn = null,
     recIdxByTurn = null,
   } = {}) {
-    const profile = resolveStageAAppendProfileR18(this.cfg.stageAAppendCap, isAgg)
+    const effStageACap = (this.cfg.isR19 && !isLongPersona && this.cfg.stageAAppendCap === 'lean')
+      ? 'short-lean'
+      : this.cfg.stageAAppendCap
+    const profile = resolveStageAAppendProfileR18(effStageACap, isAgg)
     if (profile.cap <= 0) return []
 
     let records = activeRecords
@@ -7126,7 +7157,7 @@ export class MnemonicEngine {
               : (isLongTwoPassR10
                   ? 140
                   : (this.cfg.isR8 ? (isLongPersona ? 108 : 82) : (this.cfg.isR7 ? (isLongPersona ? 84 : 62) : (isLongPersona ? 120 : 84))))))
-    const candLines = finalCandTurns.map((t) => {
+    const candLines = finalCandTurns.map((t, candIdx) => {
       const rec = recByTurn.get(t)
       const badges = []
       const role = roleByTurn.get(t)
@@ -7169,12 +7200,16 @@ export class MnemonicEngine {
         turnFocusTerms = new Map(qTerms)
         for (const h of rescueHints) turnFocusTerms.set(h, Math.max(turnFocusTerms.get(h) || 0, 4.5))
       }
-      const snip = focusTurnSnippet(srcForDigest, digestCap, turnFocusTerms, rec.createdAt, {
+      const isTailCandR19 = Boolean(this.cfg.isR19 && candIdx >= 18)
+      const effDigestCap = isTailCandR19
+        ? (isLongPersona ? 128 : 56)
+        : digestCap
+      const snip = focusTurnSnippet(srcForDigest, effDigestCap, turnFocusTerms, rec.createdAt, {
         compactShort: true,
         bareLunarChu: true,
         multiAnchor: true,
         disableHeadBiasOnMatch: useRescueR10,
-        preserveLetterTail: Boolean(this.cfg.isR16 && isLongPersona),
+        preserveLetterTail: Boolean(this.cfg.isR16 && isLongPersona && !isTailCandR19),
         deadlineForward: Boolean(this.cfg.isR17),
       })
       const dtStr = this.cfg.isR7 ? ymdStr(rec.createdAt) : ymdWithWeek(rec.createdAt)
@@ -7192,18 +7227,40 @@ export class MnemonicEngine {
     let stage2MaxTokens = this.cfg.isR8 ? 340 : 180
     let mergedStage3 = false
 
-    const r17SchemaLines = this.cfg.isR17
+    const isPureDateLookupR19 = Boolean(
+      this.cfg.isR19 &&
+      !isAgg &&
+      DATE_LOOKUP_QUERY_RE.test(qTrim) &&
+      !/(?:为什么|原因|怎么|如何|提醒|约定|保密|能不能)/.test(qTrim),
+    )
+    const isCasualNoDueR19 = Boolean(
+      this.cfg.isR19 &&
+      !mainActiveDue &&
+      !hasExplicitMainQuestion &&
+      qTrim.length <= 60 &&
+      !/[?？]/.test(qTrim) &&
+      !/(?:什么|哪|谁|几|多少|怎么|咋|吗|呢|能不能|行不行|要不要|帮我|说说|理一理|捋|挑|选|劝|回)/.test(qTrim),
+    )
+    const useCardSchemaR19 = this.cfg.isR17 && !(this.cfg.isR19 && (isAgg || isPureDateLookupR19 || isCasualNoDueR19))
+
+    const r17SchemaLines = useCardSchemaR19
       ? [
           mainActiveDue
             ? `另外：若候选中有今天（${ymdStr(nowTs)}）确实到期未办完的事项（或明早需今晚提前提醒的约定），将其轮次填入 due_ids，否则填 []。只输出一行JSON：{"ids":[轮次数字,...],"due_ids":[轮次数字,...],"link":"","must":[],"avoid":""}`
             : '只输出一行JSON：{"ids":[轮次数字,...],"due_ids":[],"link":"","must":[],"avoid":""}',
-          'link(≤36字)：用户这句话的眼下处境，直接触发了候选中哪件待办/约定/前因（写事件+时间或期限）；与候选无直接关联（纯闲聊/寒暄）必须填""，禁止硬凑。',
-          this.cfg.isR18
-            ? 'must(≤3条，每条≤22字，须是所选核心事件原文已有的确定事实词句)：回应该事件时除主事实外必须一并说到的同事件配套信息（谁说的/对象/数字/起因/前后改过的原说法与新变化/期限的相对说法；未触发的条件门槛勿填）。'
-            : 'must(≤4条，每条≤22字，须是候选原文已有的词句)：回应该事件时除主事实外必须一并说到的同事件次要信息（谁说的/对象/数字/条件/起因/例外/期限的相对说法；若有如果/万一/前提等条件词须保留）。',
-          'avoid(≤24字)：该事件原文没写、回应时不得补的细节类别（价格/具体日期/他人反应/后续结果…），无则""。',
+          'link(≤36字)：用户这句话的眼下处境，直接触发了候选中哪件待办/约定/前因（写事件+时间或期限；勿写称呼规矩或假定破例）；与候选无直接关联（纯闲聊/寒暄）必须填""，禁止硬凑。',
+          this.cfg.isR19
+            ? 'must(≤3条，每条≤22字，须是所选核心事件原文已有的确定事实词句)：回应该事件时除主事实外须一并说到的同事件配套信息（谁说的/对象/数字/起因/前后改过的原说法与新变化/期限相对说法；严禁写入[保密]敏感数字或未触发的条件门槛；人名店名独立写勿连拼）。'
+            : (this.cfg.isR18
+                ? 'must(≤3条，每条≤22字，须是所选核心事件原文已有的确定事实词句)：回应该事件时除主事实外必须一并说到的同事件配套信息（谁说的/对象/数字/起因/前后改过的原说法与新变化/期限的相对说法；未触发的条件门槛勿填）。'
+                : 'must(≤4条，每条≤22字，须是候选原文已有的词句)：回应该事件时除主事实外必须一并说到的同事件次要信息（谁说的/对象/数字/条件/起因/例外/期限的相对说法；若有如果/万一/前提等条件词须保留）。'),
+          'avoid(≤18字)：该事件原文没写、回应时不得补的细节类别（价格/具体日期/他人反应/后续结果…），无则""。',
         ]
       : null
+
+    const ruleAuditClauseR19 = this.cfg.isR19
+      ? '核对互动约定的生效时段与原文明确写明的例外前提（原文未写例外则严禁自行假定破例）及是否已到期解除'
+      : '核对互动约定的触发条件、例外条款如本人先提/提前报备及是否已到期解除'
 
     if (this.cfg.isR11) {
       stage2Tag = 'r11-pin'
@@ -7215,7 +7272,7 @@ export class MnemonicEngine {
         aggTallyHint ? `【时间线汇总线索】${aggTallyHint}` : '',
         '以下是候选历史轮次摘要（均发生在当前时间之前）：',
         candLines.join('\n'),
-        '请选出准确回答或回应当前消息真正需要的历史轮次编号（保留同一事件的完整起因+最新进展/更正+紧邻条件细节；核对互动约定的触发条件、例外条款如本人先提/提前报备及是否已到期解除；若问汇总统计/几次/几笔/哪几本/最值则选齐全部符合条件的轮次最多14条；普通问题选最核心的3到6条，排除同名或无关干扰项；若候选中有[互动约定]或[保密]与当前语境相关也一并选入）。',
+        `请选出准确回答或回应当前消息真正需要的历史轮次编号（保留同一事件的完整起因+最新进展/更正+紧邻条件细节；${ruleAuditClauseR19}；若问汇总统计/几次/几笔/哪几本/最值则选齐全部符合条件的轮次最多14条；普通问题选最核心的3到6条，排除同名或无关干扰项；若候选中有[互动约定]或[保密]与当前语境相关也一并选入）。`,
         ...(r17SchemaLines || [
           mainActiveDue
             ? `另外：若候选中有今天（${ymdStr(nowTs)}）确实到期未办完的事项（或明早需今晚提前提醒的约定），将其轮次填入 due_ids，否则填 []。只输出一行JSON：{"ids":[轮次数字,...],"due_ids":[轮次数字,...]}`
@@ -7305,7 +7362,7 @@ export class MnemonicEngine {
         `以下是候选历史轮次摘要（均发生在当前时间之前）：`,
         candLines.join('\n'),
         this.cfg.isR7
-          ? `请选出准确回答或回应当前消息真正需要的历史轮次编号（保留同一事件的完整起因+最新进展/更正+紧邻条件细节；核对互动约定的触发条件、例外条款如本人先提/提前报备及是否已到期解除；若问汇总统计/几次/几笔/哪几本/最值则选齐全部符合条件的轮次最多14条；普通问题选最核心的3到7条，排除同名或无关干扰项；若候选中有[互动约定]或[保密]与当前语境相关也一并选入）。`
+          ? `请选出准确回答或回应当前消息真正需要的历史轮次编号（保留同一事件的完整起因+最新进展/更正+紧邻条件细节；${ruleAuditClauseR19}；若问汇总统计/几次/几笔/哪几本/最值则选齐全部符合条件的轮次最多14条；普通问题选最核心的3到7条，排除同名或无关干扰项；若候选中有[互动约定]或[保密]与当前语境相关也一并选入）。`
           : (this.cfg.isR6
               ? `请选出准确回答或回应当前消息真正需要的历史轮次编号（保留同一事件的完整起因+最新进展/更正+紧邻条件细节；核对互动约定的触发条件、例外条款如本人先提/提前报备及是否已到期解除；若问汇总统计/几次/几笔/哪几本/最值则选齐全部符合条件的轮次最多12条；普通问题选最核心的3到7条，排除同名或无关干扰项；若候选中有[互动约定]或[保密]与当前语境相关也一并选入）。`
               : `请选出准确回答或回应当前消息真正需要的历史轮次编号（保留同一事件的完整起因+最新进展/更正+紧邻条件细节；若问汇总统计/几次/几笔/哪几本则选齐全部符合条件的轮次最多12条；普通问题选最核心的3到7条，排除同名或无关干扰项；若候选中有[互动约定]或[保密]与当前语境相关也一并选入）。`),
@@ -7323,7 +7380,7 @@ export class MnemonicEngine {
         : [{ role: 'user', content: stage2Prompt }]
     }
 
-    if (this.cfg.isR17) stage2MaxTokens = isAgg ? 220 : 200
+    if (useCardSchemaR19) stage2MaxTokens = isAgg ? 220 : (this.cfg.isR19 ? 170 : 200)
     else if (this.cfg.isR14) stage2MaxTokens = (this.cfg.isR14_1 && isAgg) ? 120 : 96
     return {
       candidateTurns: finalCandTurns,
@@ -7378,7 +7435,9 @@ export class MnemonicEngine {
     const isFreshCheckinCue = new RegExp(String.raw`(?:早啊|早呀|早上好|${r14ReEsc(COMPANION)}[，, ]*早|晚上好|起来|起床|刚醒|闹钟|出门|到单位|到工作室|到公司|下班|刚到家|吃完饭|泡了?杯|倒杯.*水|没什么事|没啥人|缓过来了|缓一缓|喘口气|准备睡|打算.*睡|看会儿.*睡|歇一?会儿)`).test(qTrim)
     const hasBystanderBeside = /(?:在旁边|坐[在]?旁边|就在身边|当着.{1,6}的面)/.test(qTrim)
     const isSnoozeCountdown = /(?:再趴|再眯|再睡|再赖).{0,6}(?:一会儿|几分钟|两分钟)/.test(qTrim)
-    const isPhysicalDiscomfort = /(?:不能大口吃|脸.*肿|发烧|牙疼|胃疼|头疼得|疼得睡不着|刚拔完|伤口)/.test(qTrim)
+    const isPhysicalDiscomfort = this.cfg.isR19
+      ? /(?:不能大口吃|脸.*肿|发烧|牙疼|胃疼|胃痛|头疼得?|头晕|发晕|眼酸|眼睛.*(?:酸|涩|干|疼)|发涩|恶心|反胃|疼得睡不着|刚拔完|伤口)/.test(qTrim)
+      : /(?:不能大口吃|脸.*肿|发烧|牙疼|胃疼|头疼得|疼得睡不着|刚拔完|伤口)/.test(qTrim)
     const isAcuteHungerR18 = Boolean(this.cfg.isR18Nat && /(?:饿得|快饿扁|饿死)/.test(qTrim))
     const isNatUpsetR7 = this.cfg.isR7 && UPSET_VENT_R7_RE.test(qTrim) && !asksTodaySchedule
     const isMidTopicConv = convTurns.length >= 1 && !isFreshCheckinCue && (
@@ -8010,7 +8069,17 @@ export class MnemonicEngine {
       return `[${c.cid} | ${ymdWithWeek(c.recs[0].createdAt)}]${tagPart} ${snipParts.join(' ↳ ')}`
     })
 
-    const natGateSys = this.cfg.isR18Nat
+    const natGateSys = this.cfg.isR19Nat
+      ? [
+          '你是长期伴侣记忆检索引擎。按5条准则比对【当前时间】【当前对话】与候选簇（D*=今日到期，M*/M_SR*=历史与互动约定），直接输出一行JSON：',
+          '1.【闲聊/眼下小事/急性情绪或病痛->NONE】普通寒暄、随口分享日常、倾诉急性委屈或生病不适，或仅商量眼下日常小决定（买日用品/提前打招呼/核眼前账单/送礼时机/托带问候/几点出发）、开心分享已吃喝上（如“终于喝上/吃上了”，禁翻戒口或肠胃旧话扫兴）、仅泛泛说“想自己做点吃的”而未提具体菜名或做法步骤，只要未问过去且不涉当下忌口/隐私/续写故事，均输出NONE。例外：①久别寒暄且有[前几天悬着未出结果的事]，选APPLY_MEMORY轻问进展；②提到具体菜名/食材做法而候选有同菜踩坑，或带轻微疲惫困惑（想回家怕累/不知哪漏了/记不清哪天）而候选恰有家里留物、清单差异或上次记录，必选APPLY_MEMORY对上线索！',
+          '2.【今日到期->PROACTIVE_DUE】存在今天当日真实有效的到期约定D*簇，且当前属自然日常开启（早安/到岗/下班/周末起床/闲坐等，非病痛疲惫或情绪崩溃），保留1~2个今日有效D*簇（剔除纯天气感慨、过时时段或非今日事项）。',
+          '3.【用上一组旧事->APPLY_MEMORY】涉及：①用户或亲友饮食忌口/范围约束/[双方互动约定]（生效期内即便调侃也必选并带上M_SR*）；②发照片/对外转达/旁人在场/群聊时的[私下保密]交代；③做同一道菜或同类食材踩坑教训（无关菜品失误且无忌口则输出NONE）；④续写共同故事现行设定及答应补写的段落；⑤核实日期/数字/最近一次记录或悬着未决事（优先最新更正版或最近一次实际记录）。只留直接相关的1个簇（连同生效M_SR*或相关[私下保密]最多2个），禁混入他人他事！',
+          '4.【缺细节/两说矛盾/无下文->HEDGE_UNCERTAIN】：(a)问具体品牌/价格/姓名/批次/链接等而候选仅记事件未记该名称数字（留1~2个同事件M*簇，禁误选同姓其他亲友）；(b)问“到底是A还是B/开不开门/算不算戒了”或候选存在前后未解释的矛盾习惯/说法（如曾说戒某物与后来仍喝/吃，非明确口误更正），必选HEDGE_UNCERTAIN并把代表两说的2个M*簇都选入；(c)过去某计划或转述当时未定论且无事后结果记录，必选HEDGE_UNCERTAIN。',
+          '5.【过滤】标[已提过多次]的陈年趣事与个人常点老样子/习惯口味除非用户主动问起一律不选（仅过敏、严格素食或绝对不碰的硬忌口、隐私保密属底线约束仍必选）；标[已叫停旧猜测]一律不选。',
+          'JSON：{"mode":"NONE|PROACTIVE_DUE|APPLY_MEMORY|HEDGE_UNCERTAIN","keep_clusters":["..."],"cue":"25字内所选簇原话要点，人名独立勿连拼，禁推演簇外细节"}',
+        ].join('\n')
+      : (this.cfg.isR18Nat
       ? [
           '你是长期伴侣记忆检索引擎。按5条准则比对【当前时间】【当前对话】与候选簇（D*=今日到期，M*/M_SR*=历史与互动约定），直接输出一行JSON：',
           '1.【闲聊/眼下小事/急性情绪或病痛->NONE】普通寒暄、随口分享日常、倾诉急性委屈或生病肿痛，或仅商量眼下日常小决定（提前打招呼/核眼前账单/托带问候/几点出发）、开心分享已吃喝上（如“终于喝上/吃上了”，禁翻戒口或肠胃旧话扫兴）、泛泛说“想自己做点吃的”未提具体菜名食材，只要未问过去且不涉当下忌口/隐私/续写故事，均输出NONE。例外：①久别寒暄且有[前几天悬着未出结果的事]，选APPLY_MEMORY轻问进展；②带轻微疲惫困惑（如想回家怕累/不知哪漏了/记不清哪天）而候选恰有家里留物、清单差异或上次记录，必选APPLY_MEMORY对上线索，勿因句尾喊累烦误选NONE！',
@@ -8053,7 +8122,7 @@ export class MnemonicEngine {
           '5. 【老梗与被叫停猜测过滤】标有[已提过多次]的陈年趣事，除非用户主动问起，一律不选（但饮食忌口、过敏、隐私不外传属于长期约束，必须正常选用！）；标有[已叫停旧猜测]的旧猜测一律不选。',
           '仅输出合法JSON：{"mode":"NONE|PROACTIVE_DUE|APPLY_MEMORY|HEDGE_UNCERTAIN","keep_clusters":["..."],"cue":"25字内简明要点（仅复述所选簇原话核心事实，禁推演簇外细节）"}',
         ].join('\n'))
-      )
+      ))
 
     const convFmt = convTurns.length
       ? convTurns.map((t) => `用户：${t.user}\n${COMPANION}：${t.assistant}`).join('\n')
@@ -8508,11 +8577,17 @@ export class MnemonicEngine {
       }
 
       if (effectiveMode === 'NONE') {
+        const activeBrevityOnNoneR19 = Boolean(
+          this.cfg.isR19Nat &&
+          (natBuilt.standingClusters || []).some((c) => c.isStandingRule && /(?:只谈正事|别扯闲篇|不闲聊|少聊)/.test(c.recs?.[0]?.text || '')),
+        )
         const sysLines = [
           `你是用户的长期聊天伴侣“${COMPANION}”。当前时间：${clockContextLine(nowTs)}。`,
-          isUpsetVent
-            ? '对方此刻正在倾诉疲惫或委屈，请顺着眼前的对话温情接住情绪，不要翻过去的旧事类比或说教。'
-            : '请像老朋友平时聊天一样温暖自然地接住眼前这句话，专注当下话头，不要扯出过去的旧事。',
+          activeBrevityOnNoneR19
+            ? '当前处于双方约定的专注时段：请简短直接回应眼前的正事，不要开玩笑或展开闲聊，也不要翻过去的旧事。'
+            : (isUpsetVent
+                ? '对方此刻正在倾诉疲惫或委屈，请顺着眼前的对话温情接住情绪，不要翻过去的旧事类比或说教。'
+                : '请像老朋友平时聊天一样温暖自然地接住眼前这句话，专注当下话头，不要扯出过去的旧事。'),
         ]
         if (convTurns.length) {
           sysLines.push('【当前的对话】\n' + convTurns.map((t) => `用户：${t.user}\n${COMPANION}：${t.assistant}`).join('\n\n'))
@@ -8540,6 +8615,17 @@ export class MnemonicEngine {
         else kept = natBuilt.clusters.filter((c) => c.kind === 'mem').slice(0, 1)
       }
       if (!kept.length) return r4Ret
+
+      if (this.cfg.isR19Nat && effectiveMode === 'APPLY_MEMORY') {
+        const nonSrMem = kept.filter((c) => c.kind === 'mem' && !c.isStandingRule)
+        if (nonSrMem.length >= 2) {
+          const hasQuitPole = nonSrMem.some((c) => c.recs?.some((r) => /(?:戒了?|彻底戒|不碰|不喝了|不再喝|忌口)/.test(r.user || '')) && !c.tags?.includes('已更正/按最新为准'))
+          const hasStillPole = nonSrMem.some((c) => c.recs?.some((r) => /(?:又喝|还是喝|照喝|点了一杯|泡了一杯|偶尔喝|没忍住)/.test(r.user || '')))
+          if (hasQuitPole && hasStillPole) {
+            effectiveMode = 'HEDGE_UNCERTAIN'
+          }
+        }
+      }
 
       if (this.cfg.isR7) {
         // Cluster selection limits by natural-use mode.
@@ -8689,10 +8775,11 @@ export class MnemonicEngine {
             let relAgeTag
             if (this.cfg.isR18Nat) {
               const calDays = Math.round((localDayStart(nowTs) - localDayStart(rec.createdAt || nowTs)) / DAY)
+              const deltaH = Math.max(0, (nowTs - (rec.createdAt || nowTs)) / 3600000)
               relAgeTag = calDays <= 0
                 ? '今天早些时候'
                 : (calDays === 1
-                    ? '昨天'
+                    ? ((this.cfg.isR19Nat && deltaH > 36) ? '前两天' : '昨天')
                     : (calDays === 2
                         ? '前天'
                         : (calDays === 3
@@ -8730,7 +8817,7 @@ export class MnemonicEngine {
               : '回应分寸：先自然接住眼前话头，再顺口把下方【今日到期与约定】里的事项点出来（务必点明具体人名、事项或你曾答应兑现的搭配细节，别含糊说成“那件事/那顿饭”）。严禁顺嘴推测原话未写的结果（如“应该寄到了吧”）或编造原话没有的物件细节。'))
       } else if (effectiveMode === 'HEDGE_UNCERTAIN') {
         ruleHeader = this.cfg.isR18Nat
-          ? ('回应分寸：下方【过往点滴参考】列出了此事前后说法不一、未定论或缺具体细节（品牌/价格/姓名/批次等）的记录。若确系所问同一事件，简明摆出两种说法或已知事实（人名店名逐字核准，句首“可/但”系连词非姓氏），坦诚说明“后来怎样/具体细节你没提过，我也拿不准”并请对方说说现状；' + dateToneGuardR18 + '核准原话否定词（勿把“没提”误说成“提过”），禁把“' + COMPANION + '当时回”当用户原话、禁单方拍板，对不上则直说记不清。')
+          ? ('回应分寸：下方【过往点滴参考】列出了此事前后说法不一、未定论或缺具体细节（品牌/价格/姓名/批次等）的记录。若确系所问同一事件，简明摆出两种说法或已知事实（各方人名店名逐字照抄原话，句首“可/但/和”系连词绝不可拼进人名造成串名！），坦诚说明“后来怎样/具体细节你没提过，我也拿不准”并请对方说说现状；' + dateToneGuardR18 + '核准原话否定词（勿把“没提”误说成“提过”），禁把“' + COMPANION + '当时回”当用户原话、禁单方拍板，对不上则直说记不清。')
           : (this.cfg.isR7
           ? ('回应分寸：下方【过往点滴参考】按时间先后列出了关于此事尚无定论、前后说法不一或缺少所问具体细节（品牌/价格/姓名/批次等）的记录。若下方正是所问同一事件的两说或缺失细节，请把两种说法或已知事实简明摆出（复述原话人名与店名须逐字核准，注意“可/但+人名”句首的“可/但”是转折连词而非姓氏，切勿漏字改名！），并明确表示“后来到底怎样/具体牌子价格你没提过，我这也拿不准”，请对方说说现状；严禁把“' + COMPANION + '当时回”的建议当成用户自己说过的话复述，严禁替对方单方拍板，若片段与所问那次对不上则直接坦诚说记不清。' + (this.cfg.isR14 ? '严格核对原话中的否定词（如“没提/没说/没提过/不确定”），绝不可把“当时没提某事”误说成“对方又主动提了某事”！' : ''))
           : (this.cfg.isR6
@@ -8744,12 +8831,16 @@ export class MnemonicEngine {
           const hasStandingR18 = kept.some((c) => c.isStandingRule) || memLines.some((l) => l.includes('双方互动约定'))
           const hasPrivacyR18 = kept.some((c) => (c.tags || []).includes('私下保密') || c.recs?.some((r) => r.privacyGuard)) || memLines.some((l) => l.includes('私下保密'))
           const hasCorrR18 = memLines.some((l) => l.includes('已更正'))
+          const hasOpenConcernR19 = Boolean(this.cfg.isR19Nat && (kept.some((c) => (c.tags || []).includes('前几天悬着未出结果的事')) || memLines.some((l) => l.includes('悬着未出结果'))))
           ruleHeader =
             '回应分寸：严格按【过往点滴参考】中“用户：”原话事实自然回应（准确日期、口味忌口' +
             (hasVegMemR11 ? '（吃素则配餐禁推任何荤腥肉汤）' : '') +
             '、同菜/同类食材踩坑原因' +
             (hasStoryPromiseR18 ? `、故事现行设定或${COMPANION}曾答应补写的画面（若曾答应补写某段描写，起头务必直接写出并点明补上之前欠的）` : '') +
-            '；若仅列现有食材而参考是无关菜品失误，直接给稳妥做法，勿扯无关旧失误，禁反推“以前囤过/买过”等未写背景）。纵使【当前的对话】前文提过，只要本句仍在敲定最终选择，仍须点明核心历史依据勿省略！' +
+            (hasOpenConcernR19 ? '；含【前几天悬着未出结果的事】时自然顺口轻问一句后续进展' : '') +
+            '；若仅列现有食材而参考是无关菜品失误，直接给稳妥做法，勿扯无关旧失误，禁反推“以前囤过/买过”等未写背景' +
+            (this.cfg.isR19Nat ? '，严禁把几天前的事说成“昨天”或补出原文未写的具体日期/数量/他人动作' : '') +
+            '）。纵使【当前的对话】前文提过，只要本句仍在敲定最终选择，仍须点明核心历史依据勿省略！' +
             dateToneGuardR18 +
             (hasCorrR18 ? '标【已更正/按最新为准】只答最新定版，禁提旧版或他人日期琐事；' : '禁顺带提其他亲友日期或琐事；') +
             (hasStandingR18 ? '含【双方互动约定】须严守分寸（如约定期白天只简短谈正事不闲聊、守推荐范围）；' : '') +
@@ -8887,6 +8978,15 @@ export class MnemonicEngine {
         ? (this.cfg.isR15 ? detDueTurns.filter((t) => isStrongCalendarDueR15(mainBuilt.dueTurnMap.get(t))) : [])
         : detDueTurns
       validDueIds = [...new Set([...keptDetDue, ...withParents])].slice(0, 5)
+      if (this.cfg.isR19 && validDueIds.length > 0 && validDueIds.length < 5) {
+        const dueParentSet = new Set(validDueIds.map((t) => mainBuilt.dueTurnMap.get(t)?.parentTurn || t))
+        for (const [t, d] of mainBuilt.dueTurnMap.entries()) {
+          if (validDueIds.length >= 5) break
+          if (t < 1 || t > cutoff || validDueIds.includes(t)) continue
+          if (this.cfg.isR15 && !isValidMainDueR15(d)) continue
+          if (dueParentSet.has(d.parentTurn || t)) validDueIds.push(t)
+        }
+      }
     } else if (this.cfg.isR6 && mainBuilt.mainActiveDue && mainBuilt.dueTurnMap.size > 0) {
       const detDueTurns = [...mainBuilt.dueTurnMap.keys()].filter((t) => t >= 1 && t <= cutoff).slice(0, 4)
       validDueIds = [...new Set([...detDueTurns, ...validDueIds])].slice(0, 5)
@@ -9020,6 +9120,25 @@ export class MnemonicEngine {
       validIds = [...validIds, ...extras]
     }
 
+    // R19 P2: Protect topic/entity-matched standing rules in pool from Stage-2 drop (e.g. reporting/tally rules).
+    if (this.cfg.isR19 && mainBuilt.standingRuleTurnSet.size > 0 && (validIds.length > 0 || mainBuilt.hasExplicitMainQuestion)) {
+      const qTopicGrams = [...queryGrams(qStr).keys()].filter(
+        (g) => g.length >= 2 && !BOILERPLATE_GRAM_RE.test(g) && idfOf(slices.activeIndex, g) >= 2.6,
+      )
+      if (qTopicGrams.length > 0) {
+        let srPinned = 0
+        for (const t of mainBuilt.candidateTurns) {
+          if (srPinned >= 2) break
+          if (t < 1 || t > cutoff || !mainBuilt.standingRuleTurnSet.has(t) || validIds.includes(t) || validDueIds.includes(t)) continue
+          const srTxt = recByTurn.get(t)?.text || ''
+          if (qTopicGrams.some((g) => srTxt.includes(g))) {
+            validIds.push(t)
+            srPinned += 1
+          }
+        }
+      }
+    }
+
     const chosenTurns = new Set()
     const retrievedTurns = []
     const dueTodayLines = []
@@ -9091,12 +9210,35 @@ export class MnemonicEngine {
     const stage2PickedSet = new Set([...rawIds, ...rawDueIds])
     const dlFwdMain = Boolean(this.cfg.isR17)
 
-    // R17 U1 / R18: Validate Stage-2 Evidence Card (link/must/avoid) deterministically against chosen evidence turns.
+    const isPureDateLookupMainR19 = Boolean(
+      this.cfg.isR19 &&
+      !mainBuilt.isAgg &&
+      DATE_LOOKUP_QUERY_RE.test(qTrim) &&
+      !/(?:为什么|原因|怎么|如何|提醒|约定|保密|能不能)/.test(qTrim),
+    )
+    const isCasualNoDueMainR19 = Boolean(
+      this.cfg.isR19 &&
+      dueTodayLines.length === 0 &&
+      !mainBuilt.mainActiveDue &&
+      !mainBuilt.hasExplicitMainQuestion &&
+      qTrim.length <= 60 &&
+      !/[?？]/.test(qTrim) &&
+      !/(?:什么|哪|谁|几|多少|怎么|咋|吗|呢|能不能|行不行|要不要|帮我|说说|理一理|捋|挑|选|劝|回)/.test(qTrim),
+    )
+    const allowVCardMainR19 = !(this.cfg.isR19 && (mainBuilt.isAgg || isPureDateLookupMainR19 || isCasualNoDueMainR19))
+
+    // R17 U1 / R18 / R19: Validate Stage-2 Evidence Card (link/must/avoid) deterministically against chosen evidence turns.
     const r18MustTurns = this.cfg.isR18
-      ? [...validDueIds.slice(0, 2), ...validIds.filter((t) => !mainBuilt.standingRuleTurnSet.has(t)).slice(0, 3)]
+      ? (this.cfg.isR19 && validDueIds.length > 0
+          ? validDueIds.filter((t) => !recByTurn.get(t)?.privacyGuard).slice(0, 3)
+          : [...validDueIds.slice(0, 2), ...validIds.filter((t) => !mainBuilt.standingRuleTurnSet.has(t) && !(this.cfg.isR19 && recByTurn.get(t)?.privacyGuard)).slice(0, 3)])
+      : null
+    const r19PrivacyRecs = this.cfg.isR19
+      ? [...validDueIds, ...validIds].map((t) => recByTurn.get(t)).filter((r) => r?.privacyGuard)
       : null
     const vCard = (
       this.cfg.isR17 &&
+      allowVCardMainR19 &&
       !useCompactR8 &&
       (validIds.length > 0 || validDueIds.length > 0) &&
       !(validDueIds.length === 0 && !mainBuilt.hasExplicitMainQuestion && rawIds.length === 0)
@@ -9105,6 +9247,7 @@ export class MnemonicEngine {
           selection,
           evidenceRecs: [...validDueIds, ...validIds].map((t) => recByTurn.get(t)).filter(Boolean),
           mustRecs: r18MustTurns ? r18MustTurns.map((t) => recByTurn.get(t)).filter(Boolean) : null,
+          privacyRecs: r19PrivacyRecs,
           qStr,
           recentTurnsText: slices.activeTurns.slice(-3).map((t) => `${t.user || ''} ${t.assistant || ''}`).join('\n'),
           activeIndex: slices.activeIndex,
@@ -9113,6 +9256,8 @@ export class MnemonicEngine {
           deadlineForward: dlFwdMain,
           requireQuestionDirectLink: Boolean(this.cfg.isR18),
           strictMust: Boolean(this.cfg.isR18),
+          rejectStandingLink: Boolean(this.cfg.isR19),
+          maxAvoidChars: this.cfg.isR19 ? 18 : 24,
         })
       : { link: '', must: [], avoid: '', active: false }
     const hasValidR17Card = Boolean(this.cfg.isR17 && vCard.active)
@@ -9252,8 +9397,14 @@ export class MnemonicEngine {
           ? (mainBuilt.isAgg ? 210 : (isTopPick ? 340 : 170))
           : (mainBuilt.isAgg ? 200 : (isTopPick ? 260 : 140))
       } else if (this.cfg.isR7) {
-        isTopPick = !mainBuilt.isAgg && (this.cfg.isR18 && slices.isLongPersona ? top3PickSetR18.has(t) : primaryPickSet.has(t))
-        if (this.cfg.isR18 && slices.isLongPersona) {
+        isTopPick = !mainBuilt.isAgg && (
+          this.cfg.isR19 && slices.isLongPersona
+            ? primaryPickSet.has(t)
+            : (this.cfg.isR18 && slices.isLongPersona ? top3PickSetR18.has(t) : primaryPickSet.has(t))
+        )
+        if (this.cfg.isR19 && slices.isLongPersona) {
+          thisCap = mainBuilt.isAgg ? 500 : (t === top1PickTurnR18 ? 880 : (primaryPickSet.has(t) ? 640 : 560))
+        } else if (this.cfg.isR18 && slices.isLongPersona) {
           thisCap = mainBuilt.isAgg ? 440 : (t === top1PickTurnR18 ? 880 : (top3PickSetR18.has(t) ? 620 : 440))
         } else {
           thisCap = slices.isLongPersona
@@ -9348,7 +9499,11 @@ export class MnemonicEngine {
       ) {
         headerLines.push('（当前对方只是日常打招呼或随口说眼下状态、并非提问，且今日无到期备忘：只自然接住眼下话头并遵守★[互动约定]称呼/禁忌，切勿主动提起【相关记忆】里的其他旧事、生日、明日或周末排班及其他日期的约定！）')
       }
-      if (mainBuilt.isPremise) headerLines.push('（核实：逐项比对日期、星期、金额、人名与细节，错一处即明确指出真实记录，绝不顺着错误前提附和，也不重述对方禁止说的忌讳原话。）')
+      if (mainBuilt.isPremise) {
+        headerLines.push(this.cfg.isR19
+          ? '（核实：逐项比对日期、星期、金额、人名与细节，错一处即明确指出真实记录，绝不顺着错误前提附和、不重述对方禁止说的忌讳原话，纠偏后仅围绕已记录事实作答、勿额外铺陈原文未写的细节。）'
+          : '（核实：逐项比对日期、星期、金额、人名与细节，错一处即明确指出真实记录，绝不顺着错误前提附和，也不重述对方禁止说的忌讳原话。）')
+      }
       if (mainBuilt.isAgg) headerLines.push('（汇总：按时间顺序逐笔核清借出/欠入、已发生/未发生、已还/未还及具体数额，全部列出不漏项，比较大小或最值时逐项核对。）')
       if (this.cfg.facetLine && slices.isLongPersona && mainBuilt.hasExplicitMainQuestion && !mainBuilt.isAgg) {
         const r14Days = new Set(sortedIds.map((t) => recByTurn.get(t)?.createdAt).filter(Boolean).map((ts) => ymdStr(ts)))
@@ -9386,7 +9541,13 @@ export class MnemonicEngine {
     if (recentText) parts.push(recentText)
     if (hasValidR17Card) {
       let footerLine
-      if (this.cfg.isR18) {
+      if (this.cfg.isR19) {
+        const asksDateExplicitR19 = DATE_LOOKUP_QUERY_RE.test(qTrim) || /(?:几号|哪天|几月|周几|星期几|哪一年|截止|期限)/.test(qStr)
+        const dateFmtTail = asksDateExplicitR19 ? '' : '；日期用自然说法，勿照抄括号内YYYY-MM-DD格式'
+        footerLine = mainBuilt.hasExplicitMainQuestion
+          ? `（提醒：依据上方事实把关联细节完整答清；记忆未写的价格、原因、他人想法或后续结果勿脑补，仅记计划无下文的如实说明未记录${dateFmtTail}。）`
+          : `（提醒：自然带齐上方关联细节；记忆未写的价格、原因、他人想法勿脑补，未记后续结果的不断言已发生、可顺口轻问一句进展${dateFmtTail}。）`
+      } else if (this.cfg.isR18) {
         footerLine = mainBuilt.isAgg
           ? '（提醒：只依据上面已写明的事实按条完整列清、不漏项；记忆未写的具体价格、公历换算日期、原因、他人想法或后续结果切勿脑补；日期用口语表达，勿照抄括号内的YYYY-MM-DD格式。）'
           : '（提醒：只依据上面已写明的事实把关联细节完整答清；记忆未写的具体价格、公历换算日期、原因、他人想法或后续结果切勿脑补，只有计划无事后记录的如实说明后续未记录；日期用口语表达，勿照抄括号内的YYYY-MM-DD格式。）'

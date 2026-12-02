@@ -4,7 +4,7 @@ import { MnemonicEngine, ENGINE_VERSION } from '../engine/worker.mjs'
 
 test('v1.0.0 (v22-r11) default mode: full K<=56 SuperPool on Short & Long, pure r11-pin ids-only Stage-2, unclipped finalizeR5, and bit-exact rewind', () => {
   const eng = new MnemonicEngine({ mode: 'v22-r11' })
-  assert.equal(ENGINE_VERSION, '1.7.0')
+  assert.equal(ENGINE_VERSION, '1.8.1')
   assert.equal(eng.cfg.mode, 'v22-r11')
   assert.equal(eng.cfg.isR11, true)
   assert.equal(eng.cfg.isR10, true)

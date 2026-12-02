@@ -1,4 +1,4 @@
-# twinwake (`v0.10.0`)
+# twinwake (`v1.8.1`)
 
 Hybrid conversational memory library (`--system twinwake`).
 

@@ -1,0 +1,12 @@
+# twinwake local memory plugin config
+- insert:
+    - id: twinwake
+      name: twinwake
+      # config:
+      #   injectChars: 900      # 每轮回忆块上限（字）
+      #   itemChars: 200        # 单条记忆上限（字）
+      #   cardChars: 300        # 常驻状态卡上限（字）
+      #   limit: 4              # 每轮最多几条
+      #   minScore: 2.4         # 满库分数闸门（小库自动平滑过渡）
+      #   maxRecords: 5000      # 容量上限（超限自动淘汰低价值旧 auto 归档）
+      #   guardShadow: true     # 生成后答案纪律审计，只落盘不 rewrite（默认关）

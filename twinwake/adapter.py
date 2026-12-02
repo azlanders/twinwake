@@ -12,8 +12,17 @@ from pathlib import Path
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = PACKAGE_DIR.parent
-DEFAULT_VENDOR_DIR = REPO_ROOT / "vendor" / "twinwake"
-DEFAULT_WORKER_PATH = REPO_ROOT / "engine" / "worker.mjs"
+RUNTIME_FALLBACK_DIR = PACKAGE_DIR / "_runtime"
+DEFAULT_VENDOR_DIR = (
+    (REPO_ROOT / "vendor" / "twinwake")
+    if (REPO_ROOT / "vendor" / "twinwake" / "lib").is_dir()
+    else (RUNTIME_FALLBACK_DIR / "vendor" / "twinwake")
+)
+DEFAULT_WORKER_PATH = (
+    (REPO_ROOT / "engine" / "worker.mjs")
+    if (REPO_ROOT / "engine" / "worker.mjs").is_file()
+    else (RUNTIME_FALLBACK_DIR / "engine" / "worker.mjs")
+)
 FLASH_RETRIEVE_MODEL = "deepseek-v4.1-flash"
 # Benchmark 2.2 prices.json (prices-2.2.0, usd_cny = 7.2) rates for deepseek-v4.1-flash:
 FLASH_INPUT_CNY_PER_MTOK = 1.296
@@ -326,7 +335,7 @@ class TwinWakeSystem(_BenchSystem):
         self.gw = gw
         self.leaky = bool(leaky)
         self.config = dict(config or {})
-        self.config.setdefault("mode", "v22-r18")
+        self.config.setdefault("mode", "v22-r18-1")
         self.config.setdefault("maxRecords", 50000)
         self.budget_soft_cny = float(
             self.config.get("budgetSoftCny", os.environ.get("TWINWAKE_BUDGET_SOFT_CNY", BUDGET_SOFT_CNY_DEFAULT))
@@ -437,7 +446,7 @@ class TwinWakeSystem(_BenchSystem):
             return
         pending = self._pending
         self._pending = []
-        if self.config.get("mode", "v22-r18") in ("v22-r14", "v22-r14-1", "v22-r15", "v22-r16", "v22-r17", "v22-r18") and not self._companion_locked:
+        if self.config.get("mode", "v22-r18-1") in ("v22-r14", "v22-r14-1", "v22-r15", "v22-r16", "v22-r17", "v22-r18", "v22-r18-1", "v22-r19") and not self._companion_locked:
             # Corpus-derived companion name needs the whole visible prefix before any record is indexed.
             pre = self._rpc({"op": "prescan", "users": [str(t.get("user", "")) for t in pending]})
             self._companion_locked = bool(pre.get("locked"))
@@ -651,10 +660,10 @@ class TwinWakeSystem(_BenchSystem):
         now_str = str(now)
         step = int(self._live_script_step)
 
-        mode_name = self.config.get("mode", "v22-r18")
+        mode_name = self.config.get("mode", "v22-r18-1")
         is_r9 = mode_name in ("v22-r9", "v22-r10")
-        is_r8 = mode_name in ("v22-r8", "v22-r9", "v22-r10", "v22-r11", "v22-r14", "v22-r14-1", "v22-r15", "v22-r16", "v22-r17", "v22-r18")
-        supported_llm_modes = ("v22-r5", "v22-r6", "v22-r7", "v22-r8", "v22-r9", "v22-r10", "v22-r11", "v22-r14", "v22-r14-1", "v22-r15", "v22-r16", "v22-r17", "v22-r18")
+        is_r8 = mode_name in ("v22-r8", "v22-r9", "v22-r10", "v22-r11", "v22-r14", "v22-r14-1", "v22-r15", "v22-r16", "v22-r17", "v22-r18", "v22-r18-1", "v22-r19")
+        supported_llm_modes = ("v22-r5", "v22-r6", "v22-r7", "v22-r8", "v22-r9", "v22-r10", "v22-r11", "v22-r14", "v22-r14-1", "v22-r15", "v22-r16", "v22-r17", "v22-r18", "v22-r18-1", "v22-r19")
 
         # Run-level cost circuit breaker before gateway ¥50 ceiling (soft ¥38 -> economy / local-only; hard ¥44 -> force local-only).
         budget_tier = "normal"

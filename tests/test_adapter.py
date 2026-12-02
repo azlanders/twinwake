@@ -44,7 +44,7 @@ class TwinWakeSubmissionAdapterTests(unittest.TestCase):
                     }
                 )
             st_before = sys_tw.debug_state()
-            self.assertEqual(st_before["mode"], "v22-r18")
+            self.assertEqual(st_before["mode"], "v22-r18-1")
             tok = sys_tw.mark()
             self.assertEqual(tok, 5)
 

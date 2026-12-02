@@ -2,7 +2,7 @@
   "benchmark_version": "2.2",
   "system_name": "twinwake",
   "display_name": "twinwake",
-  "version": "1.7.0",
+  "version": "1.8.1",
   "license": "MIT",
   "system_calls": [
     {
