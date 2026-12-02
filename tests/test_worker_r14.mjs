@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import { MnemonicEngine, ENGINE_VERSION, r14DeriveCompanion, r14VocativeOf, fuseCandidateSlots } from '../engine/worker.mjs'
 
 test('r15 version and default mode preserve r14-1 base invariants', () => {
-  assert.equal(ENGINE_VERSION, '1.4.0')
+  assert.equal(ENGINE_VERSION, '1.7.0')
   const eng = new MnemonicEngine({})
-  assert.equal(eng.cfg.mode, 'v22-r15')
+  assert.equal(eng.cfg.mode, 'v22-r18')
   assert.equal(eng.cfg.isR14, true)
   assert.equal(eng.cfg.isR14_1, true)
   assert.equal(eng.cfg.isR15, true)
@@ -57,9 +57,9 @@ test('r14 Short cfg selection follows average turn length; Natural always uses m
   eng._r14Prep(false, 30)
   assert.equal(eng.cfg.mode, 'v22-r7')
   eng._r14Prep(true, 30)
-  assert.equal(eng.cfg.mode, 'v22-r15')
+  assert.equal(eng.cfg.mode, 'v22-r18')
   const eng2 = new MnemonicEngine({})
   eng2.ingestBatch(mk(30, 90))
   eng2._r14Prep(false, 30)
-  assert.equal(eng2.cfg.mode, 'v22-r15')
+  assert.equal(eng2.cfg.mode, 'v22-r18')
 })

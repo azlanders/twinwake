@@ -44,7 +44,7 @@ class TwinWakeSubmissionAdapterTests(unittest.TestCase):
                     }
                 )
             st_before = sys_tw.debug_state()
-            self.assertEqual(st_before["mode"], "v22-r15")
+            self.assertEqual(st_before["mode"], "v22-r18")
             tok = sys_tw.mark()
             self.assertEqual(tok, 5)
 
@@ -420,6 +420,86 @@ class TwinWakeSubmissionAdapterTests(unittest.TestCase):
             self.assertNotIn("【记忆核实要点】", ret.prompt)
             self.assertIn("65", ret.prompt)
             self.assertIn("变速线", ret.prompt)
+
+    def test_r17_stage2_evidence_card_parser_and_truncated_recovery(self):
+        from twinwake.adapter import _parse_stage2_selection
+
+        raw = '{"ids":[3,7],"due_ids":[9],"link":"路过照相馆对应培训照片","must":["两张一寸照片","如果忘带要补考"],"avoid":"拍照价格"}'
+        parsed = _parse_stage2_selection(raw, natural_mode=False)
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed["ids"], [3, 7])
+        self.assertEqual(parsed["due_ids"], [9])
+        self.assertEqual(parsed["link"], "路过照相馆对应培训照片")
+        self.assertEqual(parsed["must"], ["两张一寸照片", "如果忘带要补考"])
+        self.assertEqual(parsed["avoid"], "拍照价格")
+
+        # Truncated JSON mid-must: ids, due_ids, and link are still cleanly recovered!
+        trunc = '{"ids":[3,7],"due_ids":[],"link":"路过照相馆对应培训照片","must":["两张一寸'
+        parsed_trunc = _parse_stage2_selection(trunc, natural_mode=False)
+        self.assertIsNotNone(parsed_trunc)
+        self.assertEqual(parsed_trunc["ids"], [3, 7])
+        self.assertEqual(parsed_trunc["due_ids"], [])
+        self.assertEqual(parsed_trunc["link"], "路过照相馆对应培训照片")
+        self.assertEqual(parsed_trunc["must"], [])
+
+        # Legacy schema without card fields: link/must/avoid absent
+        legacy = _parse_stage2_selection('{"ids":[1],"due_ids":[]}', natural_mode=False)
+        self.assertNotIn("link", legacy)
+        self.assertNotIn("must", legacy)
+        self.assertNotIn("avoid", legacy)
+
+    def test_r17_budget_guard_soft_38_and_hard_44_circuit_breaker(self):
+        class MeteredGateway(MockFlashGateway):
+            def __init__(self, handler_fn, prompt_toks=0, comp_toks=0):
+                super().__init__(handler_fn)
+                self.prompt_toks = prompt_toks
+                self.comp_toks = comp_toks
+
+            def chat(self, model, messages, phase, tag="", **kw):
+                self.calls.append({"model": model, "messages": messages, "phase": phase, "tag": tag, "kw": kw})
+                content = self.handler_fn(model, messages, phase, tag, kw)
+                ptok = 100 if tag == "r5-qexp" else self.prompt_toks
+                return {
+                    "choices": [{"message": {"content": content}}],
+                    "usage": {"prompt_tokens": ptok, "completion_tokens": self.comp_toks},
+                }
+
+        def handler(model, messages, phase, tag, kw):
+            if tag == "r5-qexp":
+                return "刹车片 自行车"
+            return '{"ids":[1],"due_ids":[],"link":"","must":["65块钱"],"avoid":"店铺地址"}'
+
+        # 30M input tokens * 1.296 / 1M = ¥38.88 -> crosses soft ¥38 after 1st call!
+        gw = MeteredGateway(handler, prompt_toks=30_000_000, comp_toks=0)
+        with TwinWakeSystem(gw) as sys_tw:
+            sys_tw.ingest(
+                {
+                    "turn": 1,
+                    "time": "2026-08-01T10:00:00+08:00",
+                    "user": "今天给自行车换了静音刹车片，花了65块钱。",
+                    "assistant": "65块挺划算。",
+                }
+            )
+            r1 = sys_tw.retrieve("静音刹车片花了多少钱？", "2026-08-03T14:00:00+08:00", 1)
+            self.assertGreaterEqual(len(gw.calls), 1)
+            self.assertIn("【作答核对】", r1.prompt)
+            st1 = sys_tw.budget_state()
+            self.assertEqual(st1["tier"], "soft")
+            self.assertGreaterEqual(st1["estimated_total_cny"], 38.0)
+
+            # 2nd retrieve must hit soft ¥38 guard -> local-only (0 additional gateway calls!)
+            calls_before = len(gw.calls)
+            r2 = sys_tw.retrieve("静音刹车片花了多少钱？", "2026-08-03T14:05:00+08:00", 1)
+            self.assertEqual(len(gw.calls), calls_before)
+            self.assertEqual(r2.meta.get("budget_guard"), "soft_local_only")
+
+            # Push past hard ¥44 -> hard_local_only circuit breaker before ¥50 ceiling
+            gw.total_cost_cny = 44.5
+            st2 = sys_tw.budget_state()
+            self.assertEqual(st2["tier"], "hard")
+            r3 = sys_tw.retrieve("静音刹车片花了多少钱？", "2026-08-03T14:10:00+08:00", 1)
+            self.assertEqual(len(gw.calls), calls_before)
+            self.assertEqual(r3.meta.get("budget_guard"), "hard_local_only")
 
 
 if __name__ == "__main__":

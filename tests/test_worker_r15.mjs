@@ -28,7 +28,7 @@ function makeSyntheticHistory(count, padLen) {
 }
 
 test('r15 strict-superset pool invariant holds on both Short and Long personas (0 evictions)', () => {
-  assert.equal(ENGINE_VERSION, '1.4.0')
+  assert.equal(ENGINE_VERSION, '1.7.0')
   for (const [label, padLen] of [['short', 12], ['long', 110]]) {
     const hist = makeSyntheticHistory(96, padLen)
     const eng14 = new MnemonicEngine({ mode: 'v22-r14-1' })

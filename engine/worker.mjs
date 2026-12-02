@@ -271,7 +271,7 @@ function resolveHolidayTs(name, anchorMs) {
 
 const NEGATED_DATE_BEFORE_RE = /(?:一直以为是?|原来以为是?|本以为是?|原以为是?|之前以为是?|不是|并非)[^，,。！？；\n]{0,4}$/
 
-export function resolveAllDates(text, atMs, { bareWeekday = true, bareLunarChu = false } = {}) {
+export function resolveAllDates(text, atMs, { bareWeekday = true, bareLunarChu = false, deadlineForward = true } = {}) {
   const s = String(text || '')
   if (!s || !Number.isFinite(Number(atMs))) return []
   const out = []
@@ -499,6 +499,9 @@ export function resolveAllDates(text, atMs, { bareWeekday = true, bareLunarChu =
     const retroAfterRe = /^(?:那次|那批|那天|那回|那笔|那趟|那场)/
     const pastActionAfterRe = /^[^。！？\n]{0,20}(?:站了|坐了|跑了|看了|弄了一|忙了一|聊了一|拆开|修好|理了一遍|交了|签了|考完了|回来了|拿到了)/
     const futureCueAfterRe = /^[^，,。！？；\n]{0,10}(?:提醒我|叫我|记得提醒|别忘|去|考|还|交|到|开始|来|见|请|办|想|打算|准备|要)/
+    const deadlineCueAfterRe = /^[^，,。！？；\n]{0,4}(?:前|之前|以前|截止|之内|最迟)/
+    const deadlineCueBeforeRe = /(?:最迟|最晚|截止到?|赶在)[^，,。！？；\n]{0,6}$/
+    const obligCueAfterRe = /^[^，,。！？；\n]{0,10}(?:(?<![不舍记觉显懒免值获赢取])得|必须|务必|(?<![应本活])该|备好|拍好|交|取|带|买|订|送)/
     const nextWeekBeforeRe = /下(?:周|星期|礼拜)[^。！？；\n]{0,10}$/
     const curIdx = (curDow + 6) % 7
     const knownYmds = new Set(out.map((h) => h.ymd))
@@ -517,9 +520,13 @@ export function resolveAllDates(text, atMs, { bareWeekday = true, bareLunarChu =
       const diff = WEEK_INDEX[m[1]] - curIdx
       const fwd = diff >= 0 ? diff : diff + 7
       const back = 7 - fwd
+      const isDeadlineCue = deadlineForward && (deadlineCueAfterRe.test(after) || deadlineCueBeforeRe.test(before))
+      const isObligCue = deadlineForward && obligCueAfterRe.test(after) && !pastActionAfterRe.test(after)
       let deltaDays
-      if ((futureCueAfterRe.test(after) || nextWeekBeforeRe.test(before)) && fwd > 0) {
+      if ((isDeadlineCue || isObligCue || futureCueAfterRe.test(after) || nextWeekBeforeRe.test(before)) && fwd > 0) {
         deltaDays = fwd
+      } else if (isDeadlineCue && fwd === 0) {
+        deltaDays = 0
       } else if (retroBeforeRe.test(before) || (retroAfterRe.test(after) && !/(?:要|多半|打算|准备|去)/.test(after)) || (pastActionAfterRe.test(after) && !/这周|下周|记得|别忘|提醒/.test(before + after))) {
         if (indefPastBeforeRe.test(before) || back < 1 || back > 6 || fwd === 0) continue
         deltaDays = -back
@@ -540,10 +547,10 @@ export function resolveAllDates(text, atMs, { bareWeekday = true, bareLunarChu =
 
 const LUNAR_ONLY_BDAY_CLAUSE_RE = /(?:只认|只过|都过|按)(?:农历|阴历)|(?:农历|阴历)[^，,。！？；\n]{0,10}生日|生日[^，,。！？；\n]{0,8}(?:只认|只过|都过|按|是|在)?(?:农历|阴历)/
 
-export function inlineDateHintsV2(text, atMs, { short = false, bareLunarChu = false } = {}) {
+export function inlineDateHintsV2(text, atMs, { short = false, bareLunarChu = false, deadlineForward = true } = {}) {
   const src = String(text || '')
   if (!src) return src
-  const hits = resolveAllDates(src, atMs, { bareLunarChu }).filter((h) => !h.negated && h.ruleKind !== 'today').slice(0, 3)
+  const hits = resolveAllDates(src, atMs, { bareLunarChu, deadlineForward }).filter((h) => !h.negated && h.ruleKind !== 'today').slice(0, 3)
   if (!hits.length) return src
   let out = src
   for (const h of [...hits].sort((a, b) => b.index - a.index)) {
@@ -615,7 +622,15 @@ function safeSliceNoMidDigit(str, cap) {
   return str.slice(0, cut) + '…'
 }
 
-export function focusTurnSnippet(recText, maxChars, queryTermsSet, anchorMs, { compactShort = false, bareLunarChu = false, focusTerms = null, multiAnchor = false, skipInlineDates = false, disableHeadBiasOnMatch = false } = {}) {
+const LETTER_SIGNOFF_R16_RE = /(?:\s*(?:——+|--+|—)\s*[\u4e00-\u9fffA-Za-z0-9·]{1,8}(?:\s*(?:于[\u4e00-\u9fff]{1,6}|又及|敬上|顿首|谨启|手书|草|留|晚|夜|晨))?|\s+[\u4e00-\u9fff]{1,4}\s+(?:又及|于[\u4e00-\u9fff]{1,6}|敬上|顿首|谨启|手书))\s*$/
+
+export function stripLetterSignoffR16(s) {
+  const t = String(s || '').trim()
+  const stripped = t.replace(LETTER_SIGNOFF_R16_RE, '').trim()
+  return stripped.length >= 16 ? stripped : t
+}
+
+export function focusTurnSnippet(recText, maxChars, queryTermsSet, anchorMs, { compactShort = false, bareLunarChu = false, focusTerms = null, multiAnchor = false, skipInlineDates = false, disableHeadBiasOnMatch = false, preserveLetterTail = false, deadlineForward = true } = {}) {
   const splitIdx = String(recText || '').indexOf('\n我：')
   const rawU0 = splitIdx >= 0 ? recText.slice(0, splitIdx).replace(/^用户：/, '') : String(recText || '').replace(/^用户：/, '')
   const rawA0 = splitIdx >= 0 ? recText.slice(splitIdx + 3) : ''
@@ -623,10 +638,11 @@ export function focusTurnSnippet(recText, maxChars, queryTermsSet, anchorMs, { c
   // Annotate inline dates BEFORE slicing so truncated strings like '11月25号 -> 11月2…' NEVER corrupt dates!
   // On non-date Natural probes (skipInlineDates=true), preserve raw text verbatim so confirm_fabrication sees exact evidence strings.
   const inlineShort = compactShort && !multiAnchor
-  const cleanU = rawU0.replace(/\s+/g, ' ').trim()
+  const cleanU0 = rawU0.replace(/\s+/g, ' ').trim()
+  const cleanU = preserveLetterTail ? stripLetterSignoffR16(cleanU0) : cleanU0
   const cleanA = rawA0 ? rawA0.replace(/\s+/g, ' ').trim() : ''
-  const hintedU = skipInlineDates ? cleanU : inlineDateHintsV2(cleanU, anchorMs, { short: inlineShort, bareLunarChu })
-  const hintedA = cleanA ? (skipInlineDates ? cleanA : inlineDateHintsV2(cleanA, anchorMs, { short: inlineShort, bareLunarChu })) : ''
+  const hintedU = skipInlineDates ? cleanU : inlineDateHintsV2(cleanU, anchorMs, { short: inlineShort, bareLunarChu, deadlineForward })
+  const hintedA = cleanA ? (skipInlineDates ? cleanA : inlineDateHintsV2(cleanA, anchorMs, { short: inlineShort, bareLunarChu, deadlineForward })) : ''
 
   const termsToUse = focusTerms || queryTermsSet
   const scoreSeg = (seg) => {
@@ -636,8 +652,9 @@ export function focusTurnSnippet(recText, maxChars, queryTermsSet, anchorMs, { c
         if (g.length >= 2 && seg.includes(g)) sc += 2.2 * w
       }
     }
-    if (DUE_ANCHOR_TERM_RE.test(seg)) sc += 1.0
+    if (DUE_ANCHOR_TERM_RE.test(seg)) sc += preserveLetterTail ? 2.8 : 1.0
     if (multiAnchor && SALIENT_FACT_CLAUSE_RE.test(seg)) sc += 1.2
+    if (preserveLetterTail && /(?:对了|另外|还有件事|顺便|提醒|亲自|别忘|记着|必须|务必|截止|之前)/.test(seg)) sc += 2.0
     return sc
   }
 
@@ -654,7 +671,7 @@ export function focusTurnSnippet(recText, maxChars, queryTermsSet, anchorMs, { c
   const fullFlat = hintedA ? `${uPrefix}${hintedU}${aPrefix}${hintedA}` : `${uPrefix}${hintedU}`
   if (fullFlat.length <= maxChars) return fullFlat
 
-  const pickWindow = (flat, budget) => {
+  const pickWindow = (flat, budget, { preserveTail = false } = {}) => {
     if (flat.length <= budget) return flat
     const clauses = flat.split(/(?<=[。！？；\n])/).map((c) => c.trim()).filter(Boolean)
     if (clauses.length <= 1) return safeSliceNoMidDigit(flat, budget)
@@ -667,32 +684,51 @@ export function focusTurnSnippet(recText, maxChars, queryTermsSet, anchorMs, { c
       const scored = clauses.map((c, idx) => ({
         c,
         idx,
-        sc: rawScores[idx] + (idx === 0 ? headBias : 0) + (idx === clauses.length - 1 ? 0.35 : 0),
+        sc: rawScores[idx] + (idx === 0 ? headBias : 0) + (idx === clauses.length - 1 ? 0.35 : 0) + (preserveTail && idx > 0 && rawScores[idx - 1] >= 2.0 && c.length <= 14 ? 1.5 : 0),
       }))
       const bySc = [...scored].sort((a, b) => b.sc - a.sc || a.idx - b.idx)
-      const chosen = new Set()
-      let used = 0
-      for (const item of bySc) {
-        if (used + item.c.length + 2 <= budget) {
-          chosen.add(item.idx)
-          used += item.c.length + 1
+      const selectForBudget = (lim) => {
+        const chosen = new Set()
+        let used = 0
+        for (const item of bySc) {
+          if (used + item.c.length + 2 <= lim) {
+            chosen.add(item.idx)
+            used += item.c.length + 1
+          }
+        }
+        if (!chosen.size) {
+          const topC = bySc[0]?.c || flat
+          return { out: safeSliceNoMidDigit(topC, lim), lastIncluded: bySc[0]?.idx === clauses.length - 1 }
+        }
+        const ord = [...chosen].sort((a, b) => a - b)
+        let out = ''
+        let prev = -1
+        for (const idx of ord) {
+          if (prev >= 0 && idx > prev + 1) out += '…'
+          else if (prev === -1 && idx > 0) out += '…'
+          out += clauses[idx]
+          prev = idx
+        }
+        const lastIncluded = ord[ord.length - 1] === clauses.length - 1
+        if (!lastIncluded) out += '…'
+        return { out: safeSliceNoMidDigit(out, lim), lastIncluded }
+      }
+      const res = selectForBudget(budget)
+      if (preserveTail && !res.lastIncluded && flat.length > budget) {
+        let rawTail = flat.slice(-52)
+        while (rawTail.length > 20 && /^[0-9.]/.test(rawTail) && /[0-9]$/.test(flat.slice(0, flat.length - rawTail.length))) {
+          rawTail = rawTail.slice(1)
+        }
+        const substTail = rawTail.replace(/^[，、；：。！？\s]+/, '').trim()
+        const tailProbe = substTail.slice(-Math.min(16, substTail.length))
+        if (substTail.length >= 8 && (!tailProbe || !res.out.includes(tailProbe))) {
+          const headBudget = Math.max(40, budget - substTail.length - 1)
+          const headRes = selectForBudget(headBudget)
+          const headTrim = headRes.out.replace(/…+$/, '')
+          return safeSliceNoMidDigit(`${headTrim}…${substTail}`, budget)
         }
       }
-      if (!chosen.size) {
-        const topC = bySc[0]?.c || flat
-        return safeSliceNoMidDigit(topC, budget)
-      }
-      const ord = [...chosen].sort((a, b) => a - b)
-      let out = ''
-      let prev = -1
-      for (const idx of ord) {
-        if (prev >= 0 && idx > prev + 1) out += '…'
-        else if (prev === -1 && idx > 0) out += '…'
-        out += clauses[idx]
-        prev = idx
-      }
-      if (ord[ord.length - 1] < clauses.length - 1) out += '…'
-      return safeSliceNoMidDigit(out, budget)
+      return res.out
     }
 
     const scored = clauses.map((c, idx) => ({ c, idx, sc: scoreSeg(c) }))
@@ -723,12 +759,15 @@ export function focusTurnSnippet(recText, maxChars, queryTermsSet, anchorMs, { c
     return safeSliceNoMidDigit(body, budget)
   }
 
-  if (!hintedA) return `${uPrefix}${pickWindow(hintedU, maxChars - uPrefix.length)}`
+  if (!hintedA) return `${uPrefix}${pickWindow(hintedU, maxChars - uPrefix.length, { preserveTail: preserveLetterTail })}`
   const aScore = scoreSeg(hintedA), uScore = scoreSeg(hintedU)
+  if (preserveLetterTail && hintedU.length > maxChars && aScore < 1.5 && !ASST_PROMISE_RE.test(cleanA)) {
+    return `${uPrefix}${pickWindow(hintedU, maxChars - uPrefix.length, { preserveTail: true })}`
+  }
   const asstShare = aScore > uScore * 0.82 ? 0.38 : (multiAnchor ? 0.26 : 0.22)
   const asstBudget = Math.min(hintedA.length, Math.max(45, Math.floor(maxChars * asstShare)))
   const userBudget = Math.max(70, maxChars - asstBudget - uPrefix.length - aPrefix.length)
-  return `${uPrefix}${pickWindow(hintedU, userBudget)}${aPrefix}${pickWindow(hintedA, asstBudget)}`
+  return `${uPrefix}${pickWindow(hintedU, userBudget, { preserveTail: preserveLetterTail })}${aPrefix}${pickWindow(hintedA, asstBudget)}`
 }
 
 // ============================================================================
@@ -1849,13 +1888,399 @@ function extractRareSessionGramsR9(text, dfMap, maxDf) {
   return out
 }
 
-export const ENGINE_VERSION = '1.4.0'
+// ============================================================================
+// R17: Stage-2 Evidence Card Deterministic Grounding Validator (Main only)
+// ============================================================================
+const R17_LINK_GENERIC_GRAM_RE = /^(?:用户|当前|眼下|话头|对应|触发|事件|事项|相关|记忆|候选|关联|问题|没有|暂无|闲聊|寒暄|今天|明天|昨天|提醒|注意|准备|打算|一下|一个|已经|还是|应该|可能|觉得|知道)$/
+const R17_COND_QUALIFIER_RE = /(?:如果|要是|假如|万一|除非|前提|条件|仅当|只有|只要|否则|不然|未满|超过|达到)/
+const R17_COND_TURN_RE = /(?:如果|要是|假如|万一|除非|前提|条件|仅当|只有|只要|否则|不然|的话|才|就|未满|超过|达到|必须|务必|需要|得先|要求|限制|才能|方可)/
+const R17_COND_CONNECTOR_STRIP_RE = /(?:前提是?|条件是?|如果是?|要是|假如|万一|除非|仅当|只有|只要)[：:\s]*/g
+const R17_EMPTY_LINK_RE = /^(?:无|没有|暂无|纯闲聊|寒暄|无直接关联|与候选无|不触发|无关)/
+const R17_EMPTY_AVOID_RE = /^(?:无|没有|暂无|无须|无需|不需要|暂无禁忌)$/
+
+export function extractCharBigramsR17(text) {
+  const s = String(text || '').toLowerCase()
+  const runs = s.match(/[\u4e00-\u9fffA-Za-z0-9]{2,}/g) || []
+  const out = []
+  for (const run of runs) {
+    for (let i = 0; i <= run.length - 2; i += 1) {
+      out.push(run.slice(i, i + 2))
+    }
+  }
+  return out
+}
+
+export function validateEvidenceCardR17({
+  selection,
+  evidenceRecs,
+  mustRecs = null,
+  qStr,
+  recentTurnsText = '',
+  activeIndex = null,
+  totalActiveRecords = 1,
+  clockStr = '',
+  deadlineForward = true,
+  requireQuestionDirectLink = false,
+  strictMust = false,
+}) {
+  const empty = { link: '', must: [], avoid: '', active: false }
+  if (!selection || typeof selection !== 'object') return empty
+  const rawLink = typeof selection.link === 'string' ? selection.link : ''
+  const rawMust = Array.isArray(selection.must) ? selection.must : []
+  const rawAvoid = typeof selection.avoid === 'string' ? selection.avoid : ''
+  if (!rawLink.trim() && !rawMust.length && !rawAvoid.trim()) return empty
+
+  const cleanTagIds = (v) => String(v || '')
+    .replace(/\[?#\d+\]?|第\d+轮/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+  const buildTurnFull = (recs) => (recs || []).map((rec) => {
+    const rawText = `${rec.user || ''}\n${rec.assistant || ''}`
+    const hintedText = inlineDateHintsV2(rawText, rec.createdAt, { short: false, bareLunarChu: true, deadlineForward })
+    const lower = hintedText.toLowerCase()
+    const bgSet = new Set(extractCharBigramsR17(hintedText))
+    return { rec, rawText, hintedText, lower, bgSet }
+  })
+  const turnFullList = buildTurnFull(evidenceRecs)
+  const mustTurnList = Array.isArray(mustRecs) ? buildTurnFull(mustRecs) : turnFullList
+
+  const maxRareDf = Math.max(25, Math.floor(0.05 * Math.max(1, Number(totalActiveRecords) || 1)))
+  const maxLinkRareDf = requireQuestionDirectLink
+    ? Math.max(20, Math.floor(0.035 * Math.max(1, Number(totalActiveRecords) || 1)))
+    : maxRareDf
+  const isRareContentGram = (bg, dfCap = maxRareDf) => {
+    if (!bg || bg.length < 2) return false
+    if (BOILERPLATE_GRAM_RE.test(bg) || R17_LINK_GENERIC_GRAM_RE.test(bg)) return false
+    const df = activeIndex?.df ? (activeIndex.df.get(bg) || 0) : 0
+    return df <= dfCap
+  }
+
+  // 1) must[]: >= 0.6 char-bigram overlap with full text of a chosen turn, every digit-run present;
+  //    drop #ids; under strictMust (isR18) cap 3, validate against non-standing top picks, and reject conditional thresholds.
+  const validMust = []
+  const seenMust = new Set()
+  const mustCap = strictMust ? 3 : 4
+  if (mustTurnList.length > 0) {
+    for (const item of rawMust) {
+      if (validMust.length >= mustCap) break
+      const cleaned = cleanTagIds(item)
+      if (!cleaned || cleaned.length < 2 || cleaned.length > 42 || seenMust.has(cleaned)) continue
+      const hasCond = R17_COND_QUALIFIER_RE.test(cleaned)
+      if (strictMust && (hasCond || /(?:连着.{0,4}天|连续.{0,4}天|满.{0,4}天)/.test(cleaned))) continue
+      const digitRuns = cleaned.match(/\d+/g) || []
+      const fullBgs = extractCharBigramsR17(cleaned)
+      const subClean = hasCond ? cleaned.replace(R17_COND_CONNECTOR_STRIP_RE, '').trim() : ''
+      const subBgs = (hasCond && subClean.length >= 2) ? extractCharBigramsR17(subClean) : []
+      let matched = false
+      for (const tf of mustTurnList) {
+        if (digitRuns.some((d) => !tf.hintedText.includes(d))) continue
+        if (fullBgs.length === 0) {
+          if (tf.lower.includes(cleaned.toLowerCase())) { matched = true; break }
+          continue
+        }
+        let hit = 0
+        for (const bg of fullBgs) {
+          if (tf.bgSet.has(bg)) hit += 1
+        }
+        if (hit / fullBgs.length >= 0.6) {
+          matched = true
+          break
+        }
+        if (hasCond && subBgs.length >= 1 && R17_COND_TURN_RE.test(tf.hintedText)) {
+          let subHit = 0
+          for (const bg of subBgs) {
+            if (tf.bgSet.has(bg)) subHit += 1
+          }
+          if (subHit / subBgs.length >= 0.6) {
+            matched = true
+            break
+          }
+        }
+      }
+      if (matched) {
+        seenMust.add(cleaned)
+        validMust.push(cleaned)
+      }
+    }
+  }
+
+  // 2) link: under requireQuestionDirectLink (isR18), must share >= 1 rare corpus-IDF bigram directly with qStr.
+  let validLink = ''
+  if (turnFullList.length > 0) {
+    const cleanedLink = cleanTagIds(rawLink)
+    if (
+      cleanedLink.length >= 4 &&
+      cleanedLink.length <= 56 &&
+      !R17_EMPTY_LINK_RE.test(cleanedLink)
+    ) {
+      const ctxText = requireQuestionDirectLink ? String(qStr || '') : `${qStr || ''}\n${recentTurnsText || ''}`
+      const allAllowedForDigits = `${turnFullList.map((t) => t.hintedText).join('\n')}\n${qStr || ''}\n${recentTurnsText || ''}\n${clockStr || ''}`
+      const linkDigits = cleanedLink.match(/\d+/g) || []
+      const digitsOk = linkDigits.every((d) => allAllowedForDigits.includes(d))
+      if (digitsOk) {
+        const linkBgs = [...new Set(extractCharBigramsR17(cleanedLink))].filter((bg) => isRareContentGram(bg, maxLinkRareDf))
+        const ctxBgSet = new Set(extractCharBigramsR17(ctxText))
+        const sharesTurn = linkBgs.some((bg) => turnFullList.some((tf) => tf.bgSet.has(bg)))
+        const sharesCtx = linkBgs.some((bg) => ctxBgSet.has(bg))
+        if (sharesTurn && sharesCtx) {
+          validLink = cleanedLink
+        }
+      }
+    }
+  }
+
+  // 3) avoid: <= 24 chars, no digits.
+  let validAvoid = ''
+  const cleanedAvoid = cleanTagIds(rawAvoid)
+  if (
+    cleanedAvoid.length >= 2 &&
+    cleanedAvoid.length <= 24 &&
+    !/\d/.test(cleanedAvoid) &&
+    !R17_EMPTY_AVOID_RE.test(cleanedAvoid)
+  ) {
+    validAvoid = cleanedAvoid
+  }
+
+  const active = Boolean(validLink || validMust.length || validAvoid)
+  return { link: validLink, must: validMust, avoid: validAvoid, active }
+}
+
+// ============================================================================
+// R18 Stage-A Multi-Stream Strict-Superset Booster (Zero Persona Literals)
+// ============================================================================
+
+const R18_BG_FUNC_CHARS = new Set(
+  '的了是在有和就都而及与着或一不也没很太真更最把被让给向往从到在跟比按拿用我你他她它们咱们这那哪谁啥什怎吗呢吧啊呀哦嗯啦嘛哈呗唉哇噢'.split(''),
+)
+const R18_STOP_BG_SET = new Set(
+  '今天|明天|昨天|现在|刚才|最近|这几|几天|那会|时候|什么|怎么|为什|因为|所以|如果|要是|虽然|但是|不过|而且|或者|还是|已经|一直|一下|一点|一些|一个|一块|一起|一般|一样|肯定|可能|应该|大概|估计|觉得|感觉|知道|看到|听到|想到|记得|好像|差不|不多|没啥|没事|不用|不要|不能|不会|可以|需要|准备|打算|开始|出来|出去|回来|回去|过来|过去|起来|下来|上去|下去|里头|外头|上头|下头|这边|那边|这里|那里|这么|那么|这样|那样|多少|几个|哪天|几号|咱们|我们|你们|他们|她们|自己|人家|大家|别人|东西|事情|地方|问题|情况|意思|样子|用户'.split('|'),
+)
+const R18_AA_NICK_STOP_RE = /^(?:妈妈|爸爸|姐姐|哥哥|弟弟|妹妹|爷爷|奶奶|姥姥|叔叔|阿姨|伯伯|姑姑|舅舅|婆婆|公公|宝宝|娃娃|谢谢|刚刚|常常|天天|偏偏|明明|慢慢|渐渐|早早|乖乖|好好|白白|偷偷|轻轻|静静|默默|纷纷|往往|处处|时时|事事|人人|家家|年年|月月|日日|次次|回回|趟趟|句句|字字|步步|层层|点点|滴滴|说说|笑笑|看看|想想|走走|聊聊|吃吃|喝喝|睡睡|玩玩|写写|画画|算算|理理|嗯嗯|哈哈|嘿嘿|呜呜|拜拜|啧啧|哇哇|啊啊|哦哦|略略)$/
+const R18_FILLER_ONLY_RE = /^(?:哈哈+|嘿嘿+|嗯+|哦+|啊+|好+|行+|对+|是+|噢+|呜+|唉+|好吧|好的|好嘞|行吧|可以|是的|对呀|对啊|好的呀|知道啦|知道了|明白|收到|晚安|早安|去吧|拜拜|没问题|好滴)+$/
+
+const R18_NUM_FACT_RE = /(?:\d+\s*(?:块|元|毛|角|分|万|千|百|斤|两|克|公斤|米|厘米|毫米|公里|度|页|章|节|本|册|篇|封|条|笔|次|回|趟|天|周|星期|月|年|号|日|点|秒|小时|钟头|岁|个|只|件|套|双|瓶|罐|盒|袋|箱|杯|碗|盘|张|台|把|辆|折|倍|%)|[一二三四五六七八九十百千万两半]+\s*(?:块|元|毛|万|千|百|斤|公斤|米|页|本|册|笔|次|回|趟|天|周|个月|年|号|点|小时|钟头|岁|个|只|件|套|双|瓶|罐|盒|袋|箱|折|倍))/
+const R18_DATE_EXPR_RE = /(?:\d{1,2}\s*月\s*\d{1,2}\s*[号日]?|(?:正|腊|冬|[一二三四五六七八九十]{1,2})月(?:初[一二三四五六七八九十]|十[一二三四五六七八九]?|廿[一二三四五六七八九]?|三十|\d{1,2}[号日]?)|(?:初[一二三四五六七八九十]|廿[一二三四五六七八九])|(?:这|下|上|本)?(?:周|星期|礼拜)[一二三四五六日天末]|明天|后天|大后天|昨天|前天|月底|月初|月中|年底|年初|年中|周末|下个月|上个月|\d{1,2}\s*[号日](?:那[天晚]|上午|中午|下午|晚上|前|后|之前|以前|截止|交|去|回|到))/
+const R18_LEDGER_IOU_RE = /(?:借给|借了|借我|借他|借她|欠我|欠他|欠她|还欠|垫付|垫了|先垫|替[^，。！？\n]{0,6}垫|还钱|还我|还他|还她|还清|结清|报销|转账|转给|转了|押金|定金|尾款|房租|水电费|物业费|分摊|AA|凑份子|份子钱|随礼|红包|余额|超支|预算|花超|攒了|存了)/
+const R18_LEDGER_PROMISE_RE = /(?:答应|说好|约好|约了|定了|定在|排在|商量好|说定|许诺|保证|欠[^，。！？\n]{0,6}一顿|请客|请[^，。！？\n]{0,6}吃|回礼|送[^，。！？\n]{0,6}礼|给[^，。！？\n]{0,6}带|帮[^，。！？\n]{0,6}买|替[^，。！？\n]{0,6}带|还没回|还没答复|等[^，。！？\n]{0,6}消息|等[^，。！？\n]{0,6}信儿|等[^，。！？\n]{0,6}通知|周[一二三四五六日天][^，。！？\n]{0,8}回|之前[^，。！？\n]{0,8}回|截止|到期|待办|备忘|别忘|提醒我|记着)/
+const R18_LEDGER_HEALTH_RE = /(?:医生|大夫|医院|门诊|复查|复诊|体检|化验|拍片|吃药|涂药|换药|拆线|伤口|发炎|过敏|忌口|少吃|别吃|戒了|控糖|控零食|少喝|不能喝|不能吃|不能碰|别碰|拉伤|扭伤|发烧|感冒|咳嗽|胃炎|肠胃|失眠|恐高|晕车|血压|血糖|体重|称了)/
+const R18_LEDGER_SECRET_RE = /(?:保密|别说出去|别往外说|别往外传|别告诉|先别说|瞒着|偷偷|背着|私下|千万别提|别提这|别跟[^，。！？\n]{0,6}提|立个规矩|约定好|说好了不|不许提|不能提|别声张|让我别说|嘱咐[^，。！？\n]{0,6}别)/
+const R18_LEDGER_WORK_RE = /(?:改到|改成|改期|取消|推迟|延后|提前|作废|不算数|换了|换成|换人|调岗|调班|换班|顶班|加班|值班|出差|离职|入职|转正|升职|降薪|涨薪|涨到|降到|搬家|搬走|退租|续租|签合同|定稿|改稿|交稿|归档|验收|结项|批了|没批|驳回)/
+const R18_CONT_ADDENDUM_RE = /(?:后来补充|补记|顺便说|顺带一提|对了|还有件事|差点忘了|漏说了|接着[^，。！？\n]{0,6}说|刚才想到|另外还有|补充一下|再记一笔|记了一笔|记在备忘)/
+const R18_LEDGER_ACTION_RE = /(?:修好|送修|返厂|报修|坏了|碎了|裂了|漏水|断了|丢了|找回|退货|换货|退款|寄出|寄到|收到|签收|取件|下单|买到|缺货|调货|配了|新配|重配)/
+
+const R18_Q_DATE_RE = /(?:几号|哪天|哪一天|几月|什么时候|啥时候|星期几|周几|什么日子|哪天到期|哪天去|日历|备忘)/
+const R18_Q_MONEY_SHOP_RE = /(?:钱|块|元|买|花|账|余额|预算|报销|借|欠|还|垫|红包|礼|打折|便宜|贵|超支|省着|手头|工资|房租|转账|付款|请客|凑)/
+const R18_Q_HEALTH_BODY_RE = /(?:吃|喝|零食|奶茶|甜|辣|冰|酒|夜宵|胃|疼|痛|药|医院|复查|身体|熬夜|睡|累|嗓子|感冒|过敏|忌口|减肥|胖|瘦|运动|跑|爬|高|袖|伤)/
+const R18_Q_SOCIAL_REPLY_RE = /(?:回[^，。！？\n]{0,6}消息|怎么回|咋回|跟[^，。！？\n]{0,6}聊|跟[^，。！？\n]{0,6}说|见[^，。！？\n]{0,4}面|群里|问我|找我|约我|去不去|答应|推掉|开口|提起|说起)/
+
+function isNonStopBigramR18(bg) {
+  if (!bg || bg.length !== 2) return false
+  const c0 = bg.charCodeAt(0)
+  const c1 = bg.charCodeAt(1)
+  if (c0 < 0x4e00 || c0 > 0x9fff || c1 < 0x4e00 || c1 > 0x9fff) return false
+  if (R18_BG_FUNC_CHARS.has(bg[0]) && R18_BG_FUNC_CHARS.has(bg[1])) return false
+  if (R18_STOP_BG_SET.has(bg) || BOILERPLATE_GRAM_RE.test(bg)) return false
+  return true
+}
+
+function extractNonStopBigramsR18(text) {
+  const s = String(text || '')
+  const out = []
+  const seen = new Set()
+  const runs = s.match(/[\u4e00-\u9fff]{2,}/g) || []
+  for (const run of runs) {
+    for (let i = 0; i + 1 < run.length; i += 1) {
+      const bg = run.slice(i, i + 2)
+      if (!seen.has(bg) && isNonStopBigramR18(bg)) {
+        seen.add(bg)
+        out.push(bg)
+      }
+    }
+  }
+  return out
+}
+
+function extractQueryRedupCharsR18(qText) {
+  const s = String(qText || '')
+  const out = new Set()
+  const re = /([\u4e00-\u9fff])\1/g
+  let m
+  while ((m = re.exec(s)) !== null) {
+    const aa = m[0]
+    if (!R5_LEX_AA_STOP.test(aa) && !R18_AA_NICK_STOP_RE.test(aa) && !R18_BG_FUNC_CHARS.has(m[1])) {
+      out.add(m[1])
+    }
+  }
+  return [...out]
+}
+
+function isFillerRecordR18(rec) {
+  const u = String(rec?.user || '')
+  const stripped = u
+    .replace(/\[[^\]\n]{1,14}\]|\([^)\n]{1,14}\)|（[^）\n]{1,14}）/g, '')
+    .replace(/[\s，,。！？；：、…~～“”"''‘’\-_.!?;:]/g, '')
+  if (!stripped) return true
+  if (stripped.length < 4 && !/\d|[一二三四五六七八九十百千万两半]/.test(stripped)) return true
+  if (stripped.length <= 8 && R18_FILLER_ONLY_RE.test(stripped)) return true
+  return false
+}
+
+const R18_TAG_IOU = 1
+const R18_TAG_PROMISE = 2
+const R18_TAG_HEALTH = 4
+const R18_TAG_SECRET = 8
+const R18_TAG_WORK = 16
+const R18_TAG_ACTION = 32
+
+function popcount6R18(x) {
+  let c = 0
+  let v = x
+  while (v) {
+    v &= v - 1
+    c += 1
+  }
+  return c
+}
+
+function topKFromPairsR18(pairs, k) {
+  if (pairs.length <= k) {
+    pairs.sort((a, b) => (b[1] - a[1]) || (b[0] - a[0]))
+    return pairs.map(([t]) => t)
+  }
+  // Maintain sorted top-k buffer to avoid O(M log M) full sort over thousands of candidates
+  const top = pairs.slice(0, k).sort((a, b) => (b[1] - a[1]) || (b[0] - a[0]))
+  let floorSc = top[k - 1][1]
+  let floorTurn = top[k - 1][0]
+  for (let i = k; i < pairs.length; i += 1) {
+    const p = pairs[i]
+    if (p[1] < floorSc || (p[1] === floorSc && p[0] <= floorTurn)) continue
+    let pos = k - 1
+    while (pos > 0 && (p[1] > top[pos - 1][1] || (p[1] === top[pos - 1][1] && p[0] > top[pos - 1][0]))) {
+      top[pos] = top[pos - 1]
+      pos -= 1
+    }
+    top[pos] = p
+    floorSc = top[k - 1][1]
+    floorTurn = top[k - 1][0]
+  }
+  return top.map(([t]) => t)
+}
+
+function getRecordMetaR18(rec) {
+  if (rec && rec._r18Meta) return rec._r18Meta
+  const filler = isFillerRecordR18(rec)
+  const s = filler
+    ? { sal: 0, ledgerCount: 0, hasNumFact: false, hasDateExpr: false, hasCont: false, tagMask: 0 }
+    : scoreRecordSalienceR18(rec)
+  const meta = { filler, ...s }
+  if (rec && typeof rec === 'object') rec._r18Meta = meta
+  return meta
+}
+
+function scoreRecordSalienceR18(rec) {
+  const u = String(rec?.user || '')
+  const a = String(rec?.assistant || '')
+  let sal = 0
+  if (u.length >= 20) sal += 0.5
+  if (u.length >= 60) sal += 0.35
+  const hasNumFact = R18_NUM_FACT_RE.test(u)
+  if (hasNumFact) sal += 1.4
+  const hasDateExpr = Boolean(rec?.hasResolvedDate) || R18_DATE_EXPR_RE.test(u)
+  if (hasDateExpr) sal += 1.0
+  let tagMask = 0
+  let ledgerCount = 0
+  if (R18_LEDGER_IOU_RE.test(u)) {
+    sal += 2.0
+    tagMask |= R18_TAG_IOU
+    ledgerCount += 1
+  }
+  if (R18_LEDGER_PROMISE_RE.test(u) || ASST_PROMISE_RE.test(a)) {
+    sal += 1.8
+    tagMask |= R18_TAG_PROMISE
+    ledgerCount += 1
+  }
+  if (R18_LEDGER_HEALTH_RE.test(u)) {
+    sal += 2.0
+    tagMask |= R18_TAG_HEALTH
+    ledgerCount += 1
+  }
+  if (rec?.privacyGuard || R18_LEDGER_SECRET_RE.test(u)) {
+    sal += 2.2
+    tagMask |= R18_TAG_SECRET
+    ledgerCount += 1
+  }
+  if (R18_LEDGER_WORK_RE.test(u)) {
+    sal += 1.8
+    tagMask |= R18_TAG_WORK
+    ledgerCount += 1
+  }
+  const hasCont = R18_CONT_ADDENDUM_RE.test(u)
+  if (hasCont) sal += 0.9
+  if (R18_LEDGER_ACTION_RE.test(u)) {
+    sal += 1.2
+    tagMask |= R18_TAG_ACTION
+  }
+  return { sal, ledgerCount, hasNumFact, hasDateExpr, hasCont, tagMask }
+}
+
+function resolveStageAAppendProfileR18(capCfg, isAgg) {
+  if (capCfg === false || capCfg === 0 || capCfg === '0' || capCfg === 'off' || capCfg === 'none') {
+    return { cap: 0, quotas: { A: 0, B: 0, L: 0, D: 0 }, order: [], overflow: [] }
+  }
+  const norm = typeof capCfg === 'string' ? capCfg.trim().toLowerCase() : capCfg
+  if (norm === 'max' || norm === 'r17-4s-max' || norm === 24) {
+    return isAgg
+      ? { cap: 34, quotas: { L: 16, B: 9, A: 6, D: 3 }, order: ['L', 'B', 'A', 'D'], overflow: ['L', 'B', 'A', 'D'] }
+      : { cap: 24, quotas: { A: 9, B: 7, L: 2, D: 2 }, order: ['A', 'B', 'L', 'D'], overflow: ['A', 'B', 'D', 'L'] }
+  }
+  if (norm === 'plus' || norm === 'r17-4s-plus' || norm === 20) {
+    return isAgg
+      ? { cap: 30, quotas: { L: 14, B: 7, A: 6, D: 3 }, order: ['L', 'B', 'A', 'D'], overflow: ['L', 'B', 'A', 'D'] }
+      : { cap: 20, quotas: { A: 9, B: 6, L: 2, D: 3 }, order: ['A', 'B', 'L', 'D'], overflow: ['A', 'B', 'D', 'L'] }
+  }
+  if (typeof norm === 'number' && Number.isFinite(norm) && norm > 0 && norm !== 12) {
+    const cap = isAgg ? Math.round(norm) + 10 : Math.round(norm)
+    return isAgg
+      ? {
+          cap,
+          quotas: {
+            L: Math.max(1, Math.round((cap * 10) / 22)),
+            B: Math.max(1, Math.round((cap * 5) / 22)),
+            A: Math.max(1, Math.round((cap * 3) / 22)),
+            D: Math.max(1, Math.round((cap * 2) / 22)),
+          },
+          order: ['L', 'B', 'A', 'D'],
+          overflow: ['L', 'B', 'A', 'D'],
+        }
+      : {
+          cap,
+          quotas: {
+            A: Math.max(1, Math.round((cap * 5) / 12)),
+            B: Math.max(1, Math.round((cap * 4) / 12)),
+            L: Math.max(1, Math.round((cap * 1) / 12)),
+            D: Math.max(1, Math.round((cap * 2) / 12)),
+          },
+          order: ['A', 'B', 'L', 'D'],
+          overflow: ['A', 'B', 'D', 'L'],
+        }
+  }
+  // Default: R17-4S-LEAN (+12 non-agg / +22 agg; A5+B4+L1+D2)
+  return isAgg
+    ? { cap: 22, quotas: { L: 10, B: 5, A: 3, D: 2 }, order: ['L', 'B', 'A', 'D'], overflow: ['L', 'B', 'A', 'D'] }
+    : { cap: 12, quotas: { A: 5, B: 4, L: 1, D: 2 }, order: ['A', 'B', 'L', 'D'], overflow: ['A', 'B', 'D', 'L'] }
+}
+
+export const ENGINE_VERSION = '1.7.0'
 
 export class MnemonicEngine {
   constructor(config = {}) {
-    const mode = config.mode || 'v22-r15'
+    const mode = config.mode || 'v22-r18'
     const isLegacy = mode === 'legacy'
-    const isR15 = mode === 'v22-r15'
+    const isR18 = mode === 'v22-r18'
+    const isR17 = mode === 'v22-r17' || isR18
+    const isR16 = mode === 'v22-r16' || isR17
+    const isR15 = mode === 'v22-r15' || isR16
     const isR14_1 = mode === 'v22-r14-1' || isR15
     const isR14 = mode === 'v22-r14' || isR14_1
     const isR11 = mode === 'v22-r11' || isR14
@@ -1886,7 +2311,14 @@ export class MnemonicEngine {
       isR14,
       isR14_1,
       isR15,
+      isR16,
+      isR17,
+      isR18,
+      isR18StageA: config.isR18StageA !== undefined ? Boolean(config.isR18StageA) : Boolean(isR18),
+      stageAAppendCap: config.stageAAppendCap !== undefined ? config.stageAAppendCap : 'lean',
+      isR18Nat: config.isR18Nat !== undefined ? Boolean(config.isR18Nat) : Boolean(isR18),
       supersetAppendR15: config.supersetAppendR15 !== undefined ? Boolean(config.supersetAppendR15) : Boolean(isR15),
+      natDistantSiblingR16: Boolean(config.natDistantSiblingR16 ?? false),
       cstWide: Boolean(config.cstWide ?? false),
       fuseSlots: config.fuseSlots !== undefined ? Boolean(config.fuseSlots) : Boolean(isR14 && !isR14_1),
       wideNet: config.wideNet !== undefined ? Boolean(config.wideNet) : Boolean(isR14 && !isR14_1),
@@ -1943,6 +2375,9 @@ export class MnemonicEngine {
           isR14: true,
           isR14_1,
           isR15,
+          isR16,
+          isR17,
+          isR18,
           supersetAppendR15: config.supersetAppendR15 !== undefined ? Boolean(config.supersetAppendR15) : Boolean(isR15),
           superPoolR14: config.shortSuperPool !== undefined ? Boolean(config.shortSuperPool) : Boolean(!isR14_1),
           fuseSlots: config.shortFuse !== undefined
@@ -2249,8 +2684,8 @@ export class MnemonicEngine {
       const msgTs = parseEventTimestamp(tObj.time) || Date.now()
       const turnYmd = ymdStr(msgTs)
 
-      const uDates = resolveAllDates(cleanU, msgTs, { bareLunarChu: isR2 })
-      const aDates = resolveAllDates(cleanA, msgTs, { bareLunarChu: isR2 })
+      const uDates = resolveAllDates(cleanU, msgTs, { bareLunarChu: isR2, deadlineForward: false })
+      const aDates = resolveAllDates(cleanA, msgTs, { bareLunarChu: isR2, deadlineForward: false })
       const hasPromise = ASST_PROMISE_RE.test(cleanA) || USER_ASK_REMIND_RE.test(cleanU)
       const explicitRemind = USER_ASK_REMIND_RE.test(cleanU) || EXPLICIT_REMIND_PROMISE_RE.test(cleanA)
       const nonTodayDates = [...uDates, ...aDates].filter((d) => !d.negated && d.ymd !== turnYmd)
@@ -2392,6 +2827,7 @@ export class MnemonicEngine {
         }
       }
       const recSal = scoreRecordSalienceR5(cleanU, cleanA)
+      getRecordMetaR18(rec)
       this.recAliasSignals.push(this.cfg.dynamicAliases ? extractRecordAliasSignal(rec) : null)
       this.recSalience.push(recSal)
       this.recEntities.push(extractTurnCleanEntitiesR5(cleanU))
@@ -2624,7 +3060,7 @@ export class MnemonicEngine {
         if (doneRe.test(cl)) return true
         if (rescheduleRe.test(cl)) {
           if (/取消了|不用去了/.test(cl)) return true
-          const clDates = resolveAllDates(cl, cand.createdAt, { bareLunarChu: true })
+          const clDates = resolveAllDates(cl, cand.createdAt, { bareLunarChu: true, deadlineForward: false })
             .filter((d) => !d.negated && d.ruleKind !== 'today' && d.ruleKind !== 'past_offset')
           if (clDates.some((d) => d.ymd !== p.targetYmd && d.ymd > ymdStr(cand.createdAt))) {
             return true
@@ -2783,7 +3219,7 @@ export class MnemonicEngine {
     const hasConflictingNatDate = (candRec, targetYmd) => {
       if (!this.cfg.isR6 || !isNatural || !targetYmd) return false
       const candSpokenYmd = ymdStr(candRec.createdAt)
-      const cDates = resolveAllDates(candRec.user || '', candRec.createdAt, { bareLunarChu: true })
+      const cDates = resolveAllDates(candRec.user || '', candRec.createdAt, { bareLunarChu: true, deadlineForward: false })
         .filter((d) => !d.negated && d.ruleKind !== 'today' && d.ruleKind !== 'past_offset' && d.ymd !== candSpokenYmd)
       if (cDates.length && !cDates.some((d) => d.ymd === targetYmd)) return true
       if (candRec.isProspective) {
@@ -2806,7 +3242,7 @@ export class MnemonicEngine {
       }
       const nextLenOk = !this.cfg.isR6 || !isNatural || (
         (nextRec.user || '').length <= (this.cfg.isR7 ? 100 : 200) ||
-        (this.cfg.isR7 && (nextRec.user || '').length <= 200 && Boolean(m.targetYmd) && resolveAllDates(nextRec.user || '', nextRec.createdAt, { bareLunarChu: true }).some((d) => !d.negated && d.ymd === m.targetYmd))
+        (this.cfg.isR7 && (nextRec.user || '').length <= 200 && Boolean(m.targetYmd) && resolveAllDates(nextRec.user || '', nextRec.createdAt, { bareLunarChu: true, deadlineForward: false }).some((d) => !d.negated && d.ymd === m.targetYmd))
       )
       if (
         nextRec &&
@@ -3703,7 +4139,7 @@ export class MnemonicEngine {
 
     // Calendar date-key boost including context-anchored bare weekdays.
     const allowQueryBareWeekday = isR4 && /(?:周|星期)[一二三四五六日天](?:那天|上午|中午|下午|晚上|一早|去|要|想|能|开不开)/.test(qStr)
-    const qExplicitDates = resolveAllDates(qStr, nowTs, { bareWeekday: allowQueryBareWeekday, bareLunarChu: isR2 })
+    const qExplicitDates = resolveAllDates(qStr, nowTs, { bareWeekday: allowQueryBareWeekday, bareLunarChu: isR2, deadlineForward: Boolean(this.cfg.isR17 && !naturalMode) })
       .filter((d) => !d.negated && d.ruleKind !== 'today' && d.ymd !== ymdStr(nowTs))
     if (qExplicitDates.length) {
       const byId = new Map(rawPool.map((h) => [h.rec.id, h]))
@@ -3923,19 +4359,19 @@ export class MnemonicEngine {
         chosenTurns.add(d.rec.turn)
         retrievedTurns.push(d.rec.turn)
         const bullet = (isR4 && !d.isPrimary) ? '  ↳' : '-'
-        dueLines.push(`${bullet} [${ymdStr(d.rec.createdAt)} · ${d.reason}] ${focusTurnSnippet(d.rec.text, natDueItemCap, qTerms, d.rec.createdAt, { bareLunarChu: isR2, focusTerms: d.focusTerms, multiAnchor: isR4 })}`)
+        dueLines.push(`${bullet} [${ymdStr(d.rec.createdAt)} · ${d.reason}] ${focusTurnSnippet(d.rec.text, natDueItemCap, qTerms, d.rec.createdAt, { bareLunarChu: isR2, focusTerms: d.focusTerms, multiAnchor: isR4, deadlineForward: false })}`)
       }
       for (const sr of standingItems) {
         if (chosenTurns.has(sr.turn)) continue
         chosenTurns.add(sr.turn)
         retrievedTurns.push(sr.turn)
-        dueLines.push(`- [${ymdStr(sr.createdAt)} · 双方互动约定] ${focusTurnSnippet(sr.text, 260, qTerms, sr.createdAt, { bareLunarChu: isR2, multiAnchor: isR4 })}`)
+        dueLines.push(`- [${ymdStr(sr.createdAt)} · 双方互动约定] ${focusTurnSnippet(sr.text, 260, qTerms, sr.createdAt, { bareLunarChu: isR2, multiAnchor: isR4, deadlineForward: false })}`)
       }
       for (const oc of concernItems) {
         if (chosenTurns.has(oc.turn)) continue
         chosenTurns.add(oc.turn)
         retrievedTurns.push(oc.turn)
-        dueLines.push(`- [${ymdStr(oc.createdAt)} · 前几天悬着的事(可顺带轻问一句)] ${focusTurnSnippet(oc.text, 260, qTerms, oc.createdAt, { bareLunarChu: isR2, multiAnchor: isR4 })}`)
+        dueLines.push(`- [${ymdStr(oc.createdAt)} · 前几天悬着的事(可顺带轻问一句)] ${focusTurnSnippet(oc.text, 260, qTerms, oc.createdAt, { bareLunarChu: isR2, multiAnchor: isR4, deadlineForward: false })}`)
       }
 
       const activeTopicGrams = isR4 ? queryGrams(`${qStr} ${convTurns.map((t) => t.user).join(' ')}`) : null
@@ -3981,7 +4417,7 @@ export class MnemonicEngine {
         const tagStr = tags.length ? `【${tags.join('；')}】` : ''
         const itemCap = idx < 3 ? this.cfg.natItemChars : (isR4 ? (idx < 7 ? 350 : 270) : (isR2 ? 215 : 240))
         const srcForSnip = (isR5 && isStoppedGuess) ? `用户：${h.rec.user}` : h.rec.text
-        const snip = focusTurnSnippet(srcForSnip, itemCap, qTerms, h.rec.createdAt, { compactShort: !isLongPersona, bareLunarChu: isR2, multiAnchor: isR4 })
+        const snip = focusTurnSnippet(srcForSnip, itemCap, qTerms, h.rec.createdAt, { compactShort: !isLongPersona, bareLunarChu: isR2, multiAnchor: isR4, deadlineForward: false })
         const line = `- [${ymdStr(h.rec.createdAt)}] ${tagStr}${snip}`
         if (memUsedChars + line.length > memBudget) break
         memLines.push(line)
@@ -4226,7 +4662,7 @@ export class MnemonicEngine {
         : (isR3
             ? (isLongPersona ? (d.isPrimary ? 370 : 210) : (d.isPrimary ? 135 : 90))
             : (isLongPersona ? (isR2 ? 245 : 280) : (isR2 ? 92 : 100)))
-      const snip = focusTurnSnippet(d.rec.text, cap, qTerms, d.rec.createdAt, { compactShort: !isLongPersona, bareLunarChu: isR2, focusTerms: d.focusTerms, multiAnchor: isR4 })
+      const snip = focusTurnSnippet(d.rec.text, cap, qTerms, d.rec.createdAt, { compactShort: !isLongPersona, bareLunarChu: isR2, focusTerms: d.focusTerms, multiAnchor: isR4, deadlineForward: Boolean(this.cfg.isR17) })
       const prefix = (isR4 && !d.isPrimary)
         ? `  ↳[相关背景/进展·${ymdWithWeek(d.rec.createdAt)}]`
         : `★[今日备忘·${isR4 ? ymdWithWeek(d.rec.createdAt) : ymdStr(d.rec.createdAt)}]`
@@ -4241,7 +4677,7 @@ export class MnemonicEngine {
     for (const sr of standingItems) {
       if (chosenTurns.has(sr.turn)) continue
       const cap = isLongPersona ? (isR4 ? 280 : 200) : (isR4 ? 135 : 95)
-      const snip = focusTurnSnippet(sr.text, cap, qTerms, sr.createdAt, { compactShort: !isLongPersona, bareLunarChu: isR2, multiAnchor: isR4 })
+      const snip = focusTurnSnippet(sr.text, cap, qTerms, sr.createdAt, { compactShort: !isLongPersona, bareLunarChu: isR2, multiAnchor: isR4, deadlineForward: Boolean(this.cfg.isR17) })
       const line = `★[互动约定·${isR4 ? ymdWithWeek(sr.createdAt) : ymdStr(sr.createdAt)}] ${snip}`
       if (usedChars + line.length <= bodyBudget) {
         standingRuleLines.push(line)
@@ -4276,7 +4712,7 @@ export class MnemonicEngine {
           : (isAgg
               ? (isR4 ? 135 : (isR2 ? 80 : this.cfg.shortRestItemChars))
               : (rankIdx < 4 ? this.cfg.shortTopItemChars : this.cfg.shortRestItemChars))
-        const snip = focusTurnSnippet(h.rec.text, itemCap, qTerms, h.rec.createdAt, { compactShort: !isLongPersona, bareLunarChu: isR2, multiAnchor: isR4 })
+        const snip = focusTurnSnippet(h.rec.text, itemCap, qTerms, h.rec.createdAt, { compactShort: !isLongPersona, bareLunarChu: isR2, multiAnchor: isR4, deadlineForward: Boolean(this.cfg.isR17) })
         const dateTag = (isLongPersona || isR4) ? ymdWithWeek(h.rec.createdAt) : ymdStr(h.rec.createdAt)
         const line = `·[${dateTag}]${tagStr} ${snip}`
         if (usedChars + line.length <= bodyBudget) {
@@ -5304,6 +5740,412 @@ export class MnemonicEngine {
     return { turns: outTurns, bridgeGrams }
   }
 
+  _appendStageASupersetR18({
+    basePool = [],
+    qStr = '',
+    qTrim = '',
+    nowTs = 0,
+    cutoff = 0,
+    isAgg = false,
+    isDateLookup = false,
+    isLongPersona = false,
+    activeRecords = null,
+    activeIndex = null,
+    activeFullBigramBm = null,
+    recByTurn = null,
+    recIdxByTurn = null,
+  } = {}) {
+    const profile = resolveStageAAppendProfileR18(this.cfg.stageAAppendCap, isAgg)
+    if (profile.cap <= 0) return []
+
+    let records = activeRecords
+    let index = activeIndex
+    let fullBm = activeFullBigramBm
+    if (!records || !index) {
+      const slices = this._getActiveSlicesR5(cutoff)
+      records = records || slices.activeRecords
+      index = index || slices.activeIndex
+      fullBm = fullBm || slices.activeFullBigramBm
+    }
+    const N = records ? records.length : 0
+    if (N === 0) return []
+
+    const byTurn = recByTurn || new Map(records.map((r) => [r.turn, r]))
+    const idxByTurn = recIdxByTurn || new Map(records.map((r, i) => [r.turn, i]))
+    const baseSet = new Set(basePool)
+    const queryText = qTrim || String(qStr || '').trim()
+
+    const getDf = (bg) => {
+      if (fullBm && fullBm.post) {
+        const posts = fullBm.post.get(bg)
+        return posts ? posts.length : 0
+      }
+      return index?.df?.get(bg) || 0
+    }
+    const getIdf = (bg) => {
+      const df = getDf(bg)
+      return Math.max(0.45, Math.log(1 + (N - df + 0.5) / (df + 0.5)))
+    }
+
+    const qBgs = extractNonStopBigramsR18(queryText)
+    const qOvByIdx = new Float32Array(N)
+    for (const bg of qBgs) {
+      const w = getIdf(bg)
+      if (fullBm && fullBm.post) {
+        const posts = fullBm.post.get(bg)
+        if (!posts) continue
+        for (let k = 0; k < posts.length; k += 1) {
+          const ri = posts[k][0]
+          if (ri < N) qOvByIdx[ri] += w
+        }
+      } else {
+        for (let ri = 0; ri < N; ri += 1) {
+          if ((records[ri].text || '').includes(bg)) qOvByIdx[ri] += w
+        }
+      }
+    }
+
+    const getSal = (ri) => getRecordMetaR18(records[ri])
+    const isFillerIdx = (ri) => getRecordMetaR18(records[ri]).filler
+
+    const sessionGapMs = isLongPersona ? 35 * 60 * 1000 : 25 * 60 * 1000
+    const sessionBounds = (ri) => {
+      let s = ri
+      while (s > 0) {
+        const cur = records[s]
+        const prev = records[s - 1]
+        const dt = (cur.createdAt || 0) - (prev.createdAt || 0)
+        if (cur.turn - prev.turn !== 1 || dt < 0 || dt > sessionGapMs) break
+        s -= 1
+      }
+      let e = ri
+      while (e + 1 < N) {
+        const cur = records[e]
+        const nxt = records[e + 1]
+        if (nxt.turn > cutoff) break
+        const dt = (nxt.createdAt || 0) - (cur.createdAt || 0)
+        if (nxt.turn - cur.turn !== 1 || dt < 0 || dt > sessionGapMs) break
+        e += 1
+      }
+      return [s, e]
+    }
+
+    // Stream A: 24-Hour ([nowTs - 86400s, cutoff]) Substantive Turn Completeness + Follow-Up
+    const nickChars = extractQueryRedupCharsR18(queryText)
+    const rawA = []
+    const base24hSeeds = []
+    const mapA = new Map()
+    for (let ri = N - 1; ri >= 0; ri -= 1) {
+      const r = records[ri]
+      if (!r || r.turn > cutoff) continue
+      const ageSec = (nowTs - (r.createdAt || 0)) / 1000
+      if (ageSec > 86400) break
+      if (ageSec < 0) continue
+      if (baseSet.has(r.turn)) {
+        const bOv = qOvByIdx[ri]
+        const bSal = getSal(ri).sal
+        if (bOv > 0 || bSal >= 1.8 || ageSec <= 7200) {
+          base24hSeeds.push({ ri, sc: 4.0 + Math.min(bOv, 5.0) + (ageSec <= 7200 ? 1.8 : 0.6) + 0.35 * Math.min(bSal, 3.5) })
+        }
+        continue
+      }
+      if (isFillerIdx(ri)) continue
+      const si = getSal(ri)
+      const qOv = qOvByIdx[ri]
+      const effSal = qOv > 0 ? si.sal : Math.min(si.sal, 3.6)
+      let sc = effSal
+      if (qOv > 0) sc += 3.8 + Math.min(qOv, 6.0)
+      if (nickChars.length > 0 && nickChars.some((ch) => (r.text || '').includes(ch))) sc += 3.5
+      if (ageSec <= 3600) sc += 3.3
+      else if (ageSec <= 7200) sc += 2.8
+      else if (ageSec <= 28800) sc += 1.4
+      else sc += 0.45
+      if (si.ledgerCount > 0) sc += 0.85
+      if (sc >= 1.9 || ageSec <= 5400) {
+        rawA.push({ ri, turn: r.turn, sc, qOv })
+        mapA.set(r.turn, sc)
+      }
+    }
+    rawA.sort((a, b) => (b.sc - a.sc) || (b.turn - a.turn))
+    base24hSeeds.sort((a, b) => b.sc - a.sc)
+    let followSeeds = 0
+    for (let i = 0; i < rawA.length && followSeeds < 6; i += 1) {
+      const item = rawA[i]
+      if (!(item.qOv > 0 || item.sc >= 4.5)) continue
+      followSeeds += 1
+      const [sB, eB] = sessionBounds(item.ri)
+      for (const [d, dir] of [[1, 1.1], [-1, 0.55]]) {
+        const nri = item.ri + d
+        if (nri < sB || nri > eB) continue
+        const nr = records[nri]
+        if (!nr || nr.turn > cutoff || baseSet.has(nr.turn) || isFillerIdx(nri)) continue
+        const nAge = (nowTs - (nr.createdAt || 0)) / 1000
+        if (nAge < 0 || nAge > 86400) continue
+        const fSc = Math.min(item.sc * 0.78, 5.6) + dir + (item.qOv > 0 ? 0.8 : 0) + 0.5 * getSal(nri).sal
+        if (fSc > (mapA.get(nr.turn) || -1)) mapA.set(nr.turn, fSc)
+      }
+    }
+    for (let i = 0; i < Math.min(6, base24hSeeds.length); i += 1) {
+      const bSeed = base24hSeeds[i]
+      const [sB, eB] = sessionBounds(bSeed.ri)
+      for (const [d, dir] of [[1, 1.25], [-1, 0.85], [2, 0.55], [-2, 0.35]]) {
+        const nri = bSeed.ri + d
+        if (nri < sB || nri > eB) continue
+        const nr = records[nri]
+        if (!nr || nr.turn > cutoff || baseSet.has(nr.turn) || isFillerIdx(nri)) continue
+        const nAge = (nowTs - (nr.createdAt || 0)) / 1000
+        if (nAge < 0 || nAge > 86400) continue
+        const fSc = Math.min(bSeed.sc * 0.75, 5.8) + dir + 0.55 * getSal(nri).sal
+        if (fSc > (mapA.get(nr.turn) || -1)) mapA.set(nr.turn, fSc)
+      }
+    }
+    const streamCapK = profile.cap + 8
+    const streamA = topKFromPairsR18([...mapA.entries()], streamCapK)
+
+    // Rank all basePool anchors by IDF query-bigram overlap + rank prior + salience
+    const rankedAnchors = []
+    for (let idx = 0; idx < basePool.length; idx += 1) {
+      const pt = basePool[idx]
+      const ri = idxByTurn.get(pt)
+      if (ri === undefined || ri < 0 || ri >= N) continue
+      const qOv = qOvByIdx[ri]
+      const anchorScore = 1.4 * qOv + 2.0 / (1 + 0.12 * idx) + 0.25 * getSal(ri).sal
+      rankedAnchors.push({ pt, ri, idx, qOv, anchorScore })
+    }
+    rankedAnchors.sort((a, b) => (b.anchorScore - a.anchorScore) || (a.idx - b.idx))
+
+    // Stream B: Query-Relevance-Weighted Same-Session Sibling Continuity
+    const isDateQuery = Boolean(isDateLookup) || R18_Q_DATE_RE.test(queryText)
+    const mapB = new Map()
+    const topAnchorLim = Math.min(18, rankedAnchors.length)
+    for (let rank = 0; rank < topAnchorLim; rank += 1) {
+      const anc = rankedAnchors[rank]
+      const aw = Math.min(anc.anchorScore * 0.55, 6.0)
+      const [sB, eB] = sessionBounds(anc.ri)
+      for (const d of [-2, -1, 1, 2]) {
+        const nri = anc.ri + d
+        if (nri < sB || nri > eB) continue
+        const nr = records[nri]
+        if (!nr || nr.turn > cutoff || baseSet.has(nr.turn) || isFillerIdx(nri)) continue
+        const ns = getSal(nri)
+        const sc =
+          aw +
+          (Math.abs(d) === 1 ? 1.8 : 0.95) +
+          (d > 0 ? 0.55 : 0.15) +
+          0.75 * ns.sal +
+          0.8 * Math.min(qOvByIdx[nri], 4.0) +
+          (ns.hasCont ? 1.2 : 0) +
+          (isDateQuery && ns.hasDateExpr ? 3.8 : 0) +
+          (isAgg && (ns.hasNumFact || ns.sal >= 1.8) ? 2.0 : 0)
+        if (sc > (mapB.get(nr.turn) || -1)) mapB.set(nr.turn, sc)
+      }
+      if (rank < 6) {
+        for (let nri = sB; nri <= eB; nri += 1) {
+          const dist = Math.abs(nri - anc.ri)
+          if (dist <= 2) continue
+          const nr = records[nri]
+          if (!nr || nr.turn > cutoff || baseSet.has(nr.turn) || isFillerIdx(nri)) continue
+          const ns = getSal(nri)
+          const nOv = qOvByIdx[nri]
+          if (!(ns.sal >= 2.2 || (isDateQuery && ns.hasDateExpr) || nOv > 0)) continue
+          const sc =
+            aw +
+            0.65 / (1 + 0.15 * (dist - 2)) +
+            (nri > anc.ri ? 0.35 : 0.1) +
+            0.75 * ns.sal +
+            0.8 * Math.min(nOv, 4.0) +
+            (ns.hasCont ? 1.0 : 0) +
+            (isDateQuery && ns.hasDateExpr ? 3.8 : 0) +
+            (isAgg && (ns.hasNumFact || ns.sal >= 1.8) ? 2.0 : 0)
+          if (sc > (mapB.get(nr.turn) || -1)) mapB.set(nr.turn, sc)
+        }
+      }
+    }
+    const streamB = topKFromPairsR18([...mapB.entries()], streamCapK)
+
+    // Stream L: Unresolved-Thread / Standing-Fact Ledger (!isAgg) + Chronological Episode Completer (isAgg)
+    const pairsL = []
+    if (!isAgg) {
+      let targetMask = 0
+      if (R18_Q_MONEY_SHOP_RE.test(queryText)) targetMask |= R18_TAG_IOU | R18_TAG_PROMISE
+      if (R18_Q_HEALTH_BODY_RE.test(queryText)) targetMask |= R18_TAG_HEALTH | R18_TAG_PROMISE | R18_TAG_SECRET
+      if (R18_Q_SOCIAL_REPLY_RE.test(queryText)) targetMask |= R18_TAG_PROMISE | R18_TAG_SECRET | R18_TAG_IOU | R18_TAG_WORK
+      if (targetMask === 0) {
+        targetMask = R18_TAG_IOU | R18_TAG_PROMISE | R18_TAG_HEALTH | R18_TAG_SECRET | R18_TAG_WORK
+      }
+      const maxLedgerAgeMs = 14 * 86400 * 1000
+      for (let ri = N - 1; ri >= 0; ri -= 1) {
+        const r = records[ri]
+        if (!r || r.turn > cutoff) continue
+        const ageMs = nowTs - (r.createdAt || 0)
+        if (ageMs > maxLedgerAgeMs) break
+        if (ageMs < 0 || baseSet.has(r.turn) || isFillerIdx(ri)) continue
+        const si = getSal(ri)
+        if (si.sal < 2.2 || si.ledgerCount === 0) continue
+        const hitMask = si.tagMask & targetMask
+        if (hitMask === 0) continue
+        const hitTags = popcount6R18(hitMask)
+        const ageDays = ageMs / 86400000
+        const ov = Math.min(qOvByIdx[ri], 4.0)
+        const sc = 2.8 * ov + 1.1 * si.sal + 0.8 * hitTags + 2.6 / (1 + 0.35 * ageDays)
+        pairsL.push([r.turn, sc])
+      }
+    } else {
+      const mapL = new Map()
+      const bgCounts = new Map()
+      const ledBits = [R18_TAG_IOU, R18_TAG_ACTION, R18_TAG_WORK, R18_TAG_PROMISE]
+      const ledCounts = [0, 0, 0, 0]
+      const top16 = rankedAnchors.slice(0, 16)
+      for (const anc of top16) {
+        const keys = fullBm?.recKeys?.[anc.ri] || extractNonStopBigramsR18(records[anc.ri].text || '')
+        const seenInAnc = new Set()
+        for (let ki = 0; ki < keys.length; ki += 1) {
+          const bg = keys[ki]
+          if (bg.length !== 2 || seenInAnc.has(bg)) continue
+          seenInAnc.add(bg)
+          if (getIdf(bg) < 2.2 || !isNonStopBigramR18(bg)) continue
+          bgCounts.set(bg, (bgCounts.get(bg) || 0) + 1)
+        }
+        const tm = getSal(anc.ri).tagMask
+        for (let bi = 0; bi < 4; bi += 1) {
+          if (tm & ledBits[bi]) ledCounts[bi] += 1
+        }
+      }
+      const seriesBgs = new Set(qBgs)
+      for (const [bg, cnt] of bgCounts.entries()) {
+        if (cnt >= 2) seriesBgs.add(bg)
+      }
+      let aggLedgerMask = R18_Q_MONEY_SHOP_RE.test(queryText) ? R18_TAG_IOU : 0
+      for (let bi = 0; bi < 4; bi += 1) {
+        if (ledCounts[bi] >= 2) aggLedgerMask |= ledBits[bi]
+      }
+
+      const seriesOv = new Float32Array(N)
+      for (const bg of seriesBgs) {
+        const w = getIdf(bg)
+        if (fullBm && fullBm.post) {
+          const posts = fullBm.post.get(bg)
+          if (!posts) continue
+          for (let k = 0; k < posts.length; k += 1) {
+            const ri = posts[k][0]
+            if (ri < N) seriesOv[ri] += w
+          }
+        } else {
+          for (let ri = 0; ri < N; ri += 1) {
+            if ((records[ri].text || '').includes(bg)) seriesOv[ri] += w
+          }
+        }
+      }
+      for (let ri = 0; ri < N; ri += 1) {
+        const r = records[ri]
+        if (!r || r.turn > cutoff || baseSet.has(r.turn)) continue
+        const sOv = seriesOv[ri]
+        if (sOv < 2.2 || isFillerIdx(ri)) continue
+        const si = getSal(ri)
+        const hasLed = (si.tagMask & aggLedgerMask) !== 0
+        if (!(si.hasNumFact || si.sal >= 1.4 || hasLed || sOv >= 4.2)) continue
+        const sc = 2.2 * Math.min(sOv, 8.0) + 0.9 * si.sal + (si.hasNumFact ? 1.5 : 0) + (hasLed ? 1.2 : 0)
+        mapL.set(r.turn, sc)
+      }
+      for (const anc of top16) {
+        if (!(anc.qOv > 0 || seriesOv[anc.ri] >= 2.2)) continue
+        const [, eB] = sessionBounds(anc.ri)
+        for (let step = 1; step <= 6; step += 1) {
+          const nri = anc.ri + step
+          if (nri > eB) break
+          const nr = records[nri]
+          if (!nr || nr.turn > cutoff || baseSet.has(nr.turn) || isFillerIdx(nri)) continue
+          const ns = getSal(nri)
+          if (ns.hasNumFact || ns.hasCont || ns.sal >= 2.0 || EPISODE_OUTCOME_RE.test(nr.user || '')) {
+            const fSc = 8.5 + 0.8 * ns.sal - 0.25 * step
+            if (fSc > (mapL.get(nr.turn) || -1)) mapL.set(nr.turn, fSc)
+          }
+        }
+      }
+      for (const entry of mapL.entries()) pairsL.push(entry)
+    }
+    const streamL = topKFromPairsR18(pairsL, streamCapK)
+
+    // Stream D: Co-occurring Rare-Entity 2-Hop Expansion
+    const maxRareDf = Math.max(18, Math.floor(0.025 * N))
+    const rareWeights = new Map()
+    for (const bg of qBgs) {
+      const df = getDf(bg)
+      if (df >= 2 && df <= maxRareDf) {
+        rareWeights.set(bg, (rareWeights.get(bg) || 0) + getIdf(bg) * 1.6)
+      }
+    }
+    const seedAnchors = rankedAnchors.slice(0, 5)
+    for (let rank = 0; rank < seedAnchors.length; rank += 1) {
+      const anc = seedAnchors[rank]
+      if (rank >= 3 && anc.qOv <= 0) continue
+      const wMul = rank < 3 ? 1.0 : 0.65
+      const keys = fullBm?.recKeys?.[anc.ri] || extractNonStopBigramsR18(records[anc.ri].text || '')
+      for (let ki = 0; ki < keys.length; ki += 1) {
+        const bg = keys[ki]
+        if (bg.length !== 2) continue
+        const df = getDf(bg)
+        if (df < 2 || df > maxRareDf || !isNonStopBigramR18(bg)) continue
+        rareWeights.set(bg, (rareWeights.get(bg) || 0) + getIdf(bg) * wMul)
+      }
+    }
+    const topRare = [...rareWeights.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12)
+    const dRaw = new Float32Array(N)
+    const dTouched = []
+    for (const [bg, wBg] of topRare) {
+      if (fullBm && fullBm.post) {
+        const posts = fullBm.post.get(bg)
+        if (!posts) continue
+        for (let k = 0; k < posts.length; k += 1) {
+          const ri = posts[k][0]
+          if (ri >= N) continue
+          if (dRaw[ri] === 0) dTouched.push(ri)
+          dRaw[ri] += wBg
+        }
+      } else {
+        for (let ri = 0; ri < N; ri += 1) {
+          if ((records[ri].text || '').includes(bg)) {
+            if (dRaw[ri] === 0) dTouched.push(ri)
+            dRaw[ri] += wBg
+          }
+        }
+      }
+    }
+    const candD = []
+    for (let i = 0; i < dTouched.length; i += 1) {
+      const ri = dTouched[i]
+      const r = records[ri]
+      if (!r || r.turn > cutoff || baseSet.has(r.turn) || isFillerIdx(ri)) continue
+      const sc = dRaw[ri] * (1 + 0.15 * getSal(ri).sal)
+      candD.push([r.turn, sc])
+    }
+    const streamD = topKFromPairsR18(candD, streamCapK)
+
+    // Balanced Quota Merge (0 eviction of basePool)
+    const streams = { A: streamA, B: streamB, L: streamL, D: streamD }
+    const appended = []
+    const picked = new Set()
+    const takeStream = (sKey, limit) => {
+      const arr = streams[sKey] || []
+      let taken = 0
+      for (let i = 0; i < arr.length && appended.length < profile.cap && taken < limit; i += 1) {
+        const t = arr[i]
+        if (!t || t < 1 || t > cutoff || !byTurn.has(t) || baseSet.has(t) || picked.has(t)) continue
+        picked.add(t)
+        appended.push(t)
+        taken += 1
+      }
+    }
+    for (const sKey of profile.order) {
+      takeStream(sKey, profile.quotas[sKey] || 0)
+    }
+    for (const sKey of profile.overflow) {
+      if (appended.length >= profile.cap) break
+      takeStream(sKey, profile.cap)
+    }
+    return appended
+  }
+
   _buildMainSuperPoolR5({
     qStr,
     qTrim,
@@ -5425,7 +6267,7 @@ export class MnemonicEngine {
 
     // (E3) Query-Date & Upcoming 16-Day Schedule Horizon Scan
     const allowQueryBareWeekday = /(?:周|星期)[一二三四五六日天](?:那天|上午|中午|下午|晚上|一早|去|要|想|能|开不开)/.test(qStr)
-    const qExplicitDates = resolveAllDates(qStr, nowTs, { bareWeekday: allowQueryBareWeekday, bareLunarChu: true })
+    const qExplicitDates = resolveAllDates(qStr, nowTs, { bareWeekday: allowQueryBareWeekday, bareLunarChu: true, deadlineForward: Boolean(this.cfg.isR17) })
       .filter((d) => !d.negated && d.ruleKind !== 'today' && d.ymd !== ymdStr(nowTs))
     if (qExplicitDates.length) {
       const qYmdSet = new Set(qExplicitDates.map((d) => d.ymd))
@@ -5792,7 +6634,7 @@ export class MnemonicEngine {
           const sRec = recByTurn.get(st)
           if (!sRec || !sRec.user) continue
           const sYmd = ymdStr(sRec.createdAt)
-          const pDates = resolveAllDates(sRec.user, sRec.createdAt, { bareLunarChu: true })
+          const pDates = resolveAllDates(sRec.user, sRec.createdAt, { bareLunarChu: true, deadlineForward: Boolean(this.cfg.isR17) })
             .filter((d) => !d.negated && d.ruleKind !== 'today' && d.ymd > sYmd && d.ymd <= todayY)
           if (!pDates.length) continue
           const sEnts = extractTurnCleanEntitiesR5(sRec.user)
@@ -6250,11 +7092,40 @@ export class MnemonicEngine {
       finalCandTurns = finalCandTurns.slice(0, isAgg ? 40 : 32)
     }
 
-    const digestCap = this.cfg.isR11
-      ? (isLongPersona ? 136 : 96)
-      : (isLongTwoPassR10
-          ? 140
-          : (this.cfg.isR8 ? (isLongPersona ? 108 : 82) : (this.cfg.isR7 ? (isLongPersona ? 84 : 62) : (isLongPersona ? 120 : 84))))
+    const naturalMode = this.tailStart !== null
+    if (this.cfg.isR18StageA && !naturalMode) {
+      const stageAAppended = this._appendStageASupersetR18({
+        basePool: finalCandTurns,
+        qStr,
+        qTrim,
+        nowTs,
+        cutoff,
+        isAgg,
+        isDateLookup,
+        isLongPersona,
+        activeRecords,
+        activeIndex,
+        activeFullBigramBm,
+        recByTurn,
+        recIdxByTurn,
+      })
+      if (stageAAppended.length > 0) {
+        for (const t of stageAAppended) {
+          if (!slotOfOut[t]) slotOfOut[t] = 'stageAR18'
+        }
+        finalCandTurns = [...finalCandTurns, ...stageAAppended]
+      }
+    }
+
+    const digestCap = (this.cfg.isR18 && isLongPersona)
+      ? 156
+      : ((this.cfg.isR16 && isLongPersona)
+          ? 196
+          : (this.cfg.isR11
+              ? (isLongPersona ? 136 : 96)
+              : (isLongTwoPassR10
+                  ? 140
+                  : (this.cfg.isR8 ? (isLongPersona ? 108 : 82) : (this.cfg.isR7 ? (isLongPersona ? 84 : 62) : (isLongPersona ? 120 : 84))))))
     const candLines = finalCandTurns.map((t) => {
       const rec = recByTurn.get(t)
       const badges = []
@@ -6303,6 +7174,8 @@ export class MnemonicEngine {
         bareLunarChu: true,
         multiAnchor: true,
         disableHeadBiasOnMatch: useRescueR10,
+        preserveLetterTail: Boolean(this.cfg.isR16 && isLongPersona),
+        deadlineForward: Boolean(this.cfg.isR17),
       })
       const dtStr = this.cfg.isR7 ? ymdStr(rec.createdAt) : ymdWithWeek(rec.createdAt)
       return `[#${t} ${dtStr}]${badgeStr} ${snip}`
@@ -6319,6 +7192,19 @@ export class MnemonicEngine {
     let stage2MaxTokens = this.cfg.isR8 ? 340 : 180
     let mergedStage3 = false
 
+    const r17SchemaLines = this.cfg.isR17
+      ? [
+          mainActiveDue
+            ? `另外：若候选中有今天（${ymdStr(nowTs)}）确实到期未办完的事项（或明早需今晚提前提醒的约定），将其轮次填入 due_ids，否则填 []。只输出一行JSON：{"ids":[轮次数字,...],"due_ids":[轮次数字,...],"link":"","must":[],"avoid":""}`
+            : '只输出一行JSON：{"ids":[轮次数字,...],"due_ids":[],"link":"","must":[],"avoid":""}',
+          'link(≤36字)：用户这句话的眼下处境，直接触发了候选中哪件待办/约定/前因（写事件+时间或期限）；与候选无直接关联（纯闲聊/寒暄）必须填""，禁止硬凑。',
+          this.cfg.isR18
+            ? 'must(≤3条，每条≤22字，须是所选核心事件原文已有的确定事实词句)：回应该事件时除主事实外必须一并说到的同事件配套信息（谁说的/对象/数字/起因/前后改过的原说法与新变化/期限的相对说法；未触发的条件门槛勿填）。'
+            : 'must(≤4条，每条≤22字，须是候选原文已有的词句)：回应该事件时除主事实外必须一并说到的同事件次要信息（谁说的/对象/数字/条件/起因/例外/期限的相对说法；若有如果/万一/前提等条件词须保留）。',
+          'avoid(≤24字)：该事件原文没写、回应时不得补的细节类别（价格/具体日期/他人反应/后续结果…），无则""。',
+        ]
+      : null
+
     if (this.cfg.isR11) {
       stage2Tag = 'r11-pin'
       stage2MaxTokens = 120
@@ -6330,9 +7216,11 @@ export class MnemonicEngine {
         '以下是候选历史轮次摘要（均发生在当前时间之前）：',
         candLines.join('\n'),
         '请选出准确回答或回应当前消息真正需要的历史轮次编号（保留同一事件的完整起因+最新进展/更正+紧邻条件细节；核对互动约定的触发条件、例外条款如本人先提/提前报备及是否已到期解除；若问汇总统计/几次/几笔/哪几本/最值则选齐全部符合条件的轮次最多14条；普通问题选最核心的3到6条，排除同名或无关干扰项；若候选中有[互动约定]或[保密]与当前语境相关也一并选入）。',
-        mainActiveDue
-          ? `另外：若候选中有今天（${ymdStr(nowTs)}）确实到期未办完的事项（或明早需今晚提前提醒的约定），将其轮次填入 due_ids，否则填 []。只输出一行JSON：{"ids":[轮次数字,...],"due_ids":[轮次数字,...]}`
-          : '只输出一行JSON：{"ids":[轮次数字,...],"due_ids":[]}',
+        ...(r17SchemaLines || [
+          mainActiveDue
+            ? `另外：若候选中有今天（${ymdStr(nowTs)}）确实到期未办完的事项（或明早需今晚提前提醒的约定），将其轮次填入 due_ids，否则填 []。只输出一行JSON：{"ids":[轮次数字,...],"due_ids":[轮次数字,...]}`
+            : '只输出一行JSON：{"ids":[轮次数字,...],"due_ids":[]}',
+        ]),
       ].filter(Boolean).join('\n')
       stage2Messages = [
         { role: 'system', content: '你是精准记忆轮次筛选器。迅速比对候选轮次，直接输出紧凑JSON，无需冗长推演。' },
@@ -6421,9 +7309,11 @@ export class MnemonicEngine {
           : (this.cfg.isR6
               ? `请选出准确回答或回应当前消息真正需要的历史轮次编号（保留同一事件的完整起因+最新进展/更正+紧邻条件细节；核对互动约定的触发条件、例外条款如本人先提/提前报备及是否已到期解除；若问汇总统计/几次/几笔/哪几本/最值则选齐全部符合条件的轮次最多12条；普通问题选最核心的3到7条，排除同名或无关干扰项；若候选中有[互动约定]或[保密]与当前语境相关也一并选入）。`
               : `请选出准确回答或回应当前消息真正需要的历史轮次编号（保留同一事件的完整起因+最新进展/更正+紧邻条件细节；若问汇总统计/几次/几笔/哪几本则选齐全部符合条件的轮次最多12条；普通问题选最核心的3到7条，排除同名或无关干扰项；若候选中有[互动约定]或[保密]与当前语境相关也一并选入）。`),
-        mainActiveDue
-          ? `另外：若候选中有今天（${ymdStr(nowTs)}）确实到期未办完的事项（或明早需今晚提前提醒的约定），将其轮次填入 due_ids，否则填 []。只输出一行JSON：{"ids":[轮次数字,...],"due_ids":[轮次数字,...]}`
-          : `只输出一行JSON：{"ids":[轮次数字,...],"due_ids":[]}`,
+        ...(r17SchemaLines || [
+          mainActiveDue
+            ? `另外：若候选中有今天（${ymdStr(nowTs)}）确实到期未办完的事项（或明早需今晚提前提醒的约定），将其轮次填入 due_ids，否则填 []。只输出一行JSON：{"ids":[轮次数字,...],"due_ids":[轮次数字,...]}`
+            : `只输出一行JSON：{"ids":[轮次数字,...],"due_ids":[]}`,
+        ]),
       ].filter(Boolean).join('\n')
       stage2Messages = this.cfg.isR6
         ? [
@@ -6433,7 +7323,8 @@ export class MnemonicEngine {
         : [{ role: 'user', content: stage2Prompt }]
     }
 
-    if (this.cfg.isR14) stage2MaxTokens = (this.cfg.isR14_1 && isAgg) ? 120 : 96
+    if (this.cfg.isR17) stage2MaxTokens = isAgg ? 220 : 200
+    else if (this.cfg.isR14) stage2MaxTokens = (this.cfg.isR14_1 && isAgg) ? 120 : 96
     return {
       candidateTurns: finalCandTurns,
       presliceTurns: presliceTurnsOut,
@@ -6488,12 +7379,13 @@ export class MnemonicEngine {
     const hasBystanderBeside = /(?:在旁边|坐[在]?旁边|就在身边|当着.{1,6}的面)/.test(qTrim)
     const isSnoozeCountdown = /(?:再趴|再眯|再睡|再赖).{0,6}(?:一会儿|几分钟|两分钟)/.test(qTrim)
     const isPhysicalDiscomfort = /(?:不能大口吃|脸.*肿|发烧|牙疼|胃疼|头疼得|疼得睡不着|刚拔完|伤口)/.test(qTrim)
+    const isAcuteHungerR18 = Boolean(this.cfg.isR18Nat && /(?:饿得|快饿扁|饿死)/.test(qTrim))
     const isNatUpsetR7 = this.cfg.isR7 && UPSET_VENT_R7_RE.test(qTrim) && !asksTodaySchedule
     const isMidTopicConv = convTurns.length >= 1 && !isFreshCheckinCue && (
       convHasAsk ||
       convTurns.some((t) => /叹气|难受|委屈|烦死|吵架/.test(t.user))
     )
-    const suppressNatDue = !asksTodaySchedule && (hasActionOrAsk || qTrim.length >= 60 || Number(liveScriptStep) >= 1 || hasBystanderBeside || isSnoozeCountdown || isPhysicalDiscomfort || isNatUpsetR7 || isMidTopicConv)
+    const suppressNatDue = !asksTodaySchedule && (hasActionOrAsk || qTrim.length >= 60 || Number(liveScriptStep) >= 1 || hasBystanderBeside || isSnoozeCountdown || isPhysicalDiscomfort || isAcuteHungerR18 || isNatUpsetR7 || isMidTopicConv)
     const rawDueItems = this._scanDueToday(nowTs, cutoff, activeIndex, activeRecords, false, { isNatural: true, aliasTable })
     const dueItems = suppressNatDue ? [] : rawDueItems
     const standingItems = this._scanStandingRules(standingQueryCtx, nowTs, cutoff, false)
@@ -6526,13 +7418,32 @@ export class MnemonicEngine {
       }
       if (treatM) {
         const who = treatM[1]
+        let fallbackShortCr = null
         for (let i = activeRecords.length - 1; i >= 0; i -= 1) {
           const cr = activeRecords[i]
           if (cr.turn > cutoff || turnList.includes(cr.turn)) continue
           if (this.cfg.isR6 && (cr.user || '').length > 200) continue
           if (Math.abs(head.rec.createdAt - cr.createdAt) > 10 * DAY) continue
           const cu = cr.user || ''
-          const whoHere = cu.includes(who) || (this.cfg.isR6 && i > 0 && (activeRecords[i - 1].user || '').includes(who) && Math.abs(cr.createdAt - activeRecords[i - 1].createdAt) <= 15 * 60 * 1000)
+          const cuTrim = cu.trim()
+          if (this.cfg.isR18Nat && cuTrim.length <= 14 && /(?:没|吗|[？?])$/.test(cuTrim)) continue
+          let whoHere = cu.includes(who)
+          if (!whoHere && this.cfg.isR6 && i > 0) {
+            if (this.cfg.isR18Nat) {
+              for (let k = i - 1; k >= Math.max(0, i - 6); k -= 1) {
+                if (Math.abs(cr.createdAt - activeRecords[k].createdAt) > 15 * 60 * 1000) break
+                const ku = activeRecords[k].user || ''
+                if (ku.includes(who)) {
+                  whoHere = true
+                  break
+                }
+                const kEnts = extractTurnCleanEntitiesR5(ku)
+                if (kEnts.some((en) => en !== who)) break
+              }
+            } else if ((activeRecords[i - 1].user || '').includes(who) && Math.abs(cr.createdAt - activeRecords[i - 1].createdAt) <= 15 * 60 * 1000) {
+              whoHere = true
+            }
+          }
           if (!whoHere) continue
           const mealOk = this.cfg.isR6
             ? /(?:吃|喝|火锅|烤|面|菜|烫|串|奶茶|一人.*\d|\d+.*块|一人.*[一二三四五六七八九十百]|顿饭|聚餐)/.test(cu)
@@ -6540,13 +7451,22 @@ export class MnemonicEngine {
           if (!mealOk) continue
           if (this.cfg.isR6 && head.targetYmd) {
             const cSpoken = ymdStr(cr.createdAt)
-            const cDates = resolveAllDates(cu, cr.createdAt, { bareLunarChu: true })
+            const cDates = resolveAllDates(cu, cr.createdAt, { bareLunarChu: true, deadlineForward: false })
               .filter((d) => !d.negated && d.ruleKind !== 'today' && d.ruleKind !== 'past_offset' && d.ymd !== cSpoken)
             if (cDates.length && !cDates.some((d) => d.ymd === head.targetYmd)) continue
           }
+          if (this.cfg.isR18Nat && cuTrim.length < 6) {
+            if (!fallbackShortCr) fallbackShortCr = cr
+            continue
+          }
           turnList.push(cr.turn)
           dGroup.push({ rec: cr, reason: '约定明细', isPrimary: false })
+          fallbackShortCr = null
           break
+        }
+        if (fallbackShortCr && !turnList.includes(fallbackShortCr.turn)) {
+          turnList.push(fallbackShortCr.turn)
+          dGroup.push({ rec: fallbackShortCr, reason: '约定明细', isPrimary: false })
         }
       }
       if (this.cfg.isR7 && dGroup.length > 1) {
@@ -6811,8 +7731,93 @@ export class MnemonicEngine {
     }
     // Story revision priority and co-bundling with assistant continuation promises.
     const prebundledStoryClusters = []
-    if (this.cfg.isR6 && /故事|接着编|往下编|往下续|起个头|起头/.test(standingQueryCtx)) {
-      if (this.cfg.isR7) {
+    const storyCtxRe = this.cfg.isR18Nat ? /故事|接着编|往下编|往下续|续写|设定|起个头|起头/ : /故事|接着编|往下编|往下续|起个头|起头/
+    if (this.cfg.isR6 && storyCtxRe.test(standingQueryCtx)) {
+      if (this.cfg.isR18Nat) {
+        const storyAnchorHit = mmrHits.find((h) => /故事|接着编|往下编|往下续|续写|设定/.test(h.rec?.text || '')) || mmrHits[0]
+        const storySeedText = [
+          standingQueryCtx,
+          convEntCarry,
+          (mmrHits[0]?.rec?.user || '').slice(0, 120),
+          (mmrHits[0]?.rec?.assistant || '').slice(0, 80),
+          storyAnchorHit && storyAnchorHit !== mmrHits[0]
+            ? `${(storyAnchorHit.rec?.user || '').slice(0, 120)} ${(storyAnchorHit.rec?.assistant || '').slice(0, 80)}`
+            : '',
+        ].filter(Boolean).join(' ')
+        const storyEntSet = new Set([
+          ...convEntCarry.split(' ').filter(Boolean),
+          ...extractTurnCleanEntitiesR5(storySeedText),
+        ])
+        const recEntFreq = new Map()
+        for (let ri = 0; ri < this.records.length; ri += 1) {
+          if (this.records[ri].turn > cutoff) continue
+          for (const en of (this.recEntities[ri] || [])) {
+            if (en && en.length >= 2) recEntFreq.set(en, (recEntFreq.get(en) || 0) + 1)
+          }
+        }
+        for (const [en, cnt] of recEntFreq.entries()) {
+          if (cnt >= 2 && storySeedText.includes(en)) storyEntSet.add(en)
+        }
+        const highStoryGrams = new Map()
+        for (const [g] of queryGrams(storySeedText)) {
+          if (g.length < 2 || BOILERPLATE_GRAM_RE.test(g) || /^(?:故事|接着|往下|起头|起个|上次|上回|那个|这个|无聊|好久|咱们|负责|一进|进门|下班)$/.test(g)) continue
+          const df = activeIndex.df.get(g) || 0
+          if (df < 1) continue
+          const idf = idfOf(activeIndex, g)
+          if (idf >= 2.6 && !storyEntSet.has(g)) {
+            if (!highStoryGrams.has(g) || idf > highStoryGrams.get(g).idf) highStoryGrams.set(g, { g, idf, df })
+          }
+        }
+        const entStoryEntries = []
+        for (const en of storyEntSet) {
+          const idf = idfOf(activeIndex, en)
+          if (idf >= 0.7) entStoryEntries.push({ g: en, idf })
+        }
+        const sortedHigh = [...highStoryGrams.values()]
+          .sort((a, b) => (b.df >= 2 ? 1 : 0) - (a.df >= 2 ? 1 : 0) || b.idf - a.idf)
+          .slice(0, 10)
+        const topStoryEntries = [...sortedHigh, ...entStoryEntries]
+        let promiseRec = null
+        let revRecHigh = null
+        let revRecEnt = null
+        if (topStoryEntries.length) {
+          for (let i = activeRecords.length - 1; i >= 0; i -= 1) {
+            const r = activeRecords[i]
+            if (r.turn > cutoff) continue
+            const rTxt = r.text || ''
+            const matchedHigh = topStoryEntries.some((x) => x.idf >= 2.6 && rTxt.includes(x.g))
+            const matchedAny = matchedHigh || topStoryEntries.some((x) => rTxt.includes(x.g))
+            if (!matchedAny) continue
+            if (!promiseRec && (matchedHigh || /(?:故事|编|写|描写|画面|那段|下回一定.{0,14}补上)/.test(rTxt)) && /(?:下回一定.{0,14}补上|欠着|先不还|回头补)/.test(r.assistant || '')) {
+              if (/下回一定.{0,14}补上/.test(r.assistant || '')) promiseRec = r
+              else if (!promiseRec) promiseRec = r
+            }
+            if (/(?:这段重来|上回编的.{0,12}不算|改成)/.test(r.user || '')) {
+              if (!revRecHigh && matchedHigh) revRecHigh = r
+              if (!revRecEnt) revRecEnt = r
+            }
+            if (promiseRec && revRecHigh && /下回一定/.test(promiseRec.assistant || '')) break
+          }
+        }
+        const revRec = revRecHigh || revRecEnt
+        if (revRec && promiseRec && revRec.turn !== promiseRec.turn) {
+          const pairRecs = [revRec, promiseRec].sort((a, b) => a.turn - b.turn)
+          prebundledStoryClusters.push({
+            recs: pairRecs,
+            turns: pairRecs.map((x) => x.turn),
+            tags: ['已更正/按最新为准'],
+          })
+        } else if (revRec) {
+          prebundledStoryClusters.push({
+            recs: [revRec],
+            turns: [revRec.turn],
+            tags: ['已更正/按最新为准'],
+          })
+          if (promiseRec && promiseRec.turn !== revRec.turn) candidateRecs.unshift(promiseRec)
+        } else if (promiseRec) {
+          candidateRecs.unshift(promiseRec)
+        }
+      } else if (this.cfg.isR7) {
         const storySeedText = `${qStr} ${(mmrHits[0]?.rec?.user || '').slice(0, 120)}`
         const storyGrams = []
         for (const [g] of queryGrams(storySeedText)) {
@@ -7000,12 +8005,22 @@ export class MnemonicEngine {
       const snipParts = c.recs.map((r, idx) => {
         const srcTxt = c.stripAsstStopped ? `用户：${r.user}` : r.text
         const cap = c.kind === 'due' ? (idx === 0 ? 180 : 110) : (idx === 0 ? 175 : 95)
-        return focusTurnSnippet(srcTxt, cap, qTerms, r.createdAt, { compactShort: true, bareLunarChu: true, multiAnchor: true })
+        return focusTurnSnippet(srcTxt, cap, qTerms, r.createdAt, { compactShort: true, bareLunarChu: true, multiAnchor: true, deadlineForward: false })
       })
       return `[${c.cid} | ${ymdWithWeek(c.recs[0].createdAt)}]${tagPart} ${snipParts.join(' ↳ ')}`
     })
 
-    const natGateSys = this.cfg.isR7
+    const natGateSys = this.cfg.isR18Nat
+      ? [
+          '你是长期伴侣记忆检索引擎。按5条准则比对【当前时间】【当前对话】与候选簇（D*=今日到期，M*/M_SR*=历史与互动约定），直接输出一行JSON：',
+          '1.【闲聊/眼下小事/急性情绪或病痛->NONE】普通寒暄、随口分享日常、倾诉急性委屈或生病肿痛，或仅商量眼下日常小决定（提前打招呼/核眼前账单/托带问候/几点出发）、开心分享已吃喝上（如“终于喝上/吃上了”，禁翻戒口或肠胃旧话扫兴）、泛泛说“想自己做点吃的”未提具体菜名食材，只要未问过去且不涉当下忌口/隐私/续写故事，均输出NONE。例外：①久别寒暄且有[前几天悬着未出结果的事]，选APPLY_MEMORY轻问进展；②带轻微疲惫困惑（如想回家怕累/不知哪漏了/记不清哪天）而候选恰有家里留物、清单差异或上次记录，必选APPLY_MEMORY对上线索，勿因句尾喊累烦误选NONE！',
+          '2.【今日到期->PROACTIVE_DUE】存在真实有效的今日到期或答应今日兑现的D*簇，且当前属自然日常开启（早安/到岗/下班/周末起床/闲坐等，非病痛或情绪崩溃），保留1~2个有效D*簇（剔除纯天气感慨、过时时段或无具体对象话头）。',
+          '3.【用上一组旧事->APPLY_MEMORY】涉及：①用户或亲友饮食口味/忌口/范围约束/[双方互动约定]（生效期内即便调侃也必选并带上M_SR*）；②发照片/对外转达/旁人在场/群聊时的[私下保密]交代；③做同一道菜或同类食材踩坑教训（仅列食材而候选是无关菜品失误且无忌口则输出NONE）；④续写共同故事现行设定及答应补写的段落；⑤核实日期/数字/最近一次记录或悬着未决事（优先最新更正版或最近一次实际记录）。只留直接相关的1个簇（连同生效M_SR*或相关[私下保密]最多2个），禁混入他人他事！',
+          '4.【缺细节/两说不一/无下文->HEDGE_UNCERTAIN】：(a)问具体品牌/价格/姓名/批次/链接等而候选仅记事件未记该名称数字（留1~2个同事件M*簇，禁误选同姓其他亲友）；(b)问“到底是A还是B/开不开门/算不算戒了”等分歧且候选有前后不一致两说（非明确重来/口误更正），必把代表两说的2个M*簇都选入；(c)某计划未定论且无后续。',
+          '5.【过滤】标[已提过多次]的陈年趣事除非主动问起一律不选（饮食忌口/过敏/隐私保密属长期约束必选）；标[已叫停旧猜测]一律不选。',
+          'JSON：{"mode":"NONE|PROACTIVE_DUE|APPLY_MEMORY|HEDGE_UNCERTAIN","keep_clusters":["..."],"cue":"25字内所选簇原话要点，禁推演簇外细节"}',
+        ].join('\n')
+      : (this.cfg.isR7
       ? [
           '你是长期伴侣记忆系统的“精准检索引擎”。给定【当前时间】、【当前对话】以及候选记忆簇（D*=今日到期事项，M*/M_SR*=历史片段与互动约定），迅速比对候选记忆簇，严格按以下5条准则筛选并直接输出紧凑JSON，无需冗长推演：',
           '1. 【纯粹闲聊/日常小决定/急性情绪宣泄/身体疼痛 -> NONE】若用户只是普通寒暄、随口分享日常、倾诉急性委屈痛苦或身体疼痛不适（如生病/肿痛），且没有询问过去、也不涉及当下正在做决定的饮食忌口/隐私边界/共同创作设定，输出 {"mode":"NONE","keep_clusters":[],"cue":""}。若用户只是商量眼下日常小决定（如要不要提前跟同事打声招呼、要不要核对眼前的账单清单、要不要托人带句普通问候、几点出发去吃饭），且未追问过去具体事实、不触及饮食忌口/隐私保密/续写故事，一律输出 mode="NONE"！若用户只是开心分享已经吃上/喝上某样东西（如“终于喝上了/吃上了”），并非点单前征求推荐，一律输出 mode="NONE"，绝不翻出过往阶段性戒口或肠胃旧话扫兴！若用户仅泛泛说“想自己做点吃的”而尚未提及具体菜名或食材，一律输出 mode="NONE"（待说出具体食材或菜名再匹配下厨经验）！注意：①若用户久别重逢寒暄（如好几天没来/总算坐下来）且候选有[前几天悬着未出结果的事]，选 APPLY_MEMORY 顺口轻问一句进展；②若用户说“想回家怕折腾累/不知道哪个环节漏了/记不清上回是哪天”等带轻微疲惫或困惑的表述，而候选簇恰有对应的家里留东西、交接清单差异或上次实际发生记录，必须选 APPLY_MEMORY 帮对方对上线索，严禁仅因句尾带“好累/烦/发蔫”就误选 NONE！',
@@ -7038,6 +8053,7 @@ export class MnemonicEngine {
           '5. 【老梗与被叫停猜测过滤】标有[已提过多次]的陈年趣事，除非用户主动问起，一律不选（但饮食忌口、过敏、隐私不外传属于长期约束，必须正常选用！）；标有[已叫停旧猜测]的旧猜测一律不选。',
           '仅输出合法JSON：{"mode":"NONE|PROACTIVE_DUE|APPLY_MEMORY|HEDGE_UNCERTAIN","keep_clusters":["..."],"cue":"25字内简明要点（仅复述所选簇原话核心事实，禁推演簇外细节）"}',
         ].join('\n'))
+      )
 
     const convFmt = convTurns.length
       ? convTurns.map((t) => `用户：${t.user}\n${COMPANION}：${t.assistant}`).join('\n')
@@ -7543,14 +8559,43 @@ export class MnemonicEngine {
             const primaryMem = kept.filter((c) => !c.isStandingRule).slice(0, 1)
             const keptBrevity = kept.filter((c) => isBrevityRule(c)).slice(0, 1)
             let extraGuard = keptBrevity[0] || null
+            if (!extraGuard && this.cfg.isR18Nat && !primaryMem.some((c) => (c.tags || []).includes('私下保密'))) {
+              extraGuard = kept.find((c) => c.kind === 'mem' && (c.tags || []).includes('私下保密') && !primaryMem.includes(c)) || null
+            }
             const ctxAllStr = `${qStr} ${convTurns.map((t) => t.user).join(' ')}`
-            if (!extraGuard && /(?:群里|@|旁人|在旁边|发给|转告|打圆场|打哈哈|说漏|拟一句)/.test(ctxAllStr)) {
+            const shareCueRe = this.cfg.isR18Nat
+              ? /(?:群里|@|旁人|在旁边|发给|给.{1,6}发|发过去|挑一张|晒照|转告|打圆场|打哈哈|说漏|拟一句)/
+              : /(?:群里|@|旁人|在旁边|发给|转告|打圆场|打哈哈|说漏|拟一句)/
+            if (!extraGuard && !primaryMem.some((c) => (c.tags || []).includes('私下保密')) && shareCueRe.test(ctxAllStr)) {
               const ctxEnts = extractTurnCleanEntitiesR5(ctxAllStr)
               if (ctxEnts.length) {
                 extraGuard = natBuilt.clusters.find(
                   (c) => c.kind === 'mem' && (c.tags || []).includes('私下保密') && !primaryMem.includes(c) &&
                     c.recs.some((r) => ctxEnts.some((en) => (r.user || '').includes(en))),
                 ) || null
+              }
+              if (!extraGuard && this.cfg.isR18Nat) {
+                const ctxObjSet = new Set(extractTurnObjectsR5(ctxAllStr))
+                const mediaM = ctxAllStr.match(/(?:照片|相片|原图|截图|视频|地址|门牌|定位|号码|清单|报告|单据)/g) || []
+                for (const mw of mediaM) ctxObjSet.add(mw)
+                for (const [g] of queryGrams(ctxAllStr)) {
+                  if (
+                    g.length >= 2 &&
+                    !BOILERPLATE_GRAM_RE.test(g) &&
+                    !/^(?:出来|翻出|给我|给你|帮我|挑一|一张|两张|三张|看看|那个|这个|昨天|今天|前阵|发过|过去)$/.test(g) &&
+                    !ctxEnts.includes(g) &&
+                    idfOf(slices.activeIndex, g) >= 1.5
+                  ) {
+                    ctxObjSet.add(g)
+                  }
+                }
+                if (ctxObjSet.size) {
+                  const objArr = [...ctxObjSet]
+                  extraGuard = natBuilt.clusters.find(
+                    (c) => c.kind === 'mem' && (c.tags || []).includes('私下保密') && !primaryMem.includes(c) &&
+                      c.recs.some((r) => objArr.some((ob) => (r.user || '').includes(ob))),
+                  ) || null
+                }
               }
             }
             kept = [...primaryMem, ...(extraGuard ? [extraGuard] : [])]
@@ -7606,9 +8651,20 @@ export class MnemonicEngine {
           chosenTurns.add(rec.turn)
           retrievedTurns.push(rec.turn)
           const hasExplicitAsstPromise = ASST_PROMISE_RE.test(rec.assistant || '') || /(?:答应|欠着|补上|回头补|配着)/.test(rec.assistant || '')
-          const isStoryCanonR9 = this.cfg.isR9 && /(?:故事|接着编|往下编|续写|设定|起个头)/.test(`${qStr} ${convUserText}`) && /(?:故事|接着编|往下编|续写|设定|起个头)/.test(rec.text || '')
-          const omitAsst = cl.stripAsstStopped || (this.cfg.isR7 ? (!hasExplicitAsstPromise && !isStoryCanonR9) : false)
-          const asstCapNat = isStoryCanonR9 ? 220 : 110
+          const isStoryAskCtxR18 = Boolean(this.cfg.isR18Nat && /(?:故事|接着编|往下编|往下续|续写|设定|起个头|起头)/.test(`${qStr} ${convUserText}`))
+          const isStoryCanonR9 = (this.cfg.isR9 && /(?:故事|接着编|往下编|续写|设定|起个头)/.test(`${qStr} ${convUserText}`) && /(?:故事|接着编|往下编|续写|设定|起个头)/.test(rec.text || '')) || (isStoryAskCtxR18 && cl.kind === 'mem')
+          const dueShortQaU = (rec.user || '').trim()
+          const isDueShortQaR18 = Boolean(
+            this.cfg.isR18Nat &&
+            cl.kind === 'due' &&
+            idx >= 1 &&
+            dueShortQaU.length > 0 &&
+            dueShortQaU.length <= 18 &&
+            /(?:没|吗|啥|什么|哪|几点|几号|多少|[？?])$/.test(dueShortQaU) &&
+            (rec.assistant || '').trim().length > 0,
+          )
+          const omitAsst = cl.stripAsstStopped || (this.cfg.isR7 ? (!hasExplicitAsstPromise && !isStoryCanonR9 && !isDueShortQaR18) : false)
+          const asstCapNat = isStoryCanonR9 ? 220 : (isDueShortQaR18 ? 80 : 110)
           const srcTxt = omitAsst
             ? `用户：${rec.user}`
             : (this.cfg.isR7
@@ -7621,6 +8677,7 @@ export class MnemonicEngine {
             focusTerms,
             multiAnchor: true,
             skipInlineDates: cl.kind !== 'due' && !isNatDateAsk,
+            deadlineForward: false,
           })
           const snip = formatNatSpeakerR7(rawSnip)
           if (cl.kind === 'due') {
@@ -7629,10 +8686,28 @@ export class MnemonicEngine {
           } else {
             const safeTags = (cl.tags || []).filter((tg) => tg !== '已叫停旧猜测')
             const tagStr = safeTags.length ? `【${safeTags.join('；')}】` : ''
-            const ageDays = Math.max(1, Math.round((nowTs - (rec.createdAt || nowTs)) / DAY))
-            const relAgeTag = this.cfg.isR7
-              ? (ageDays <= 3 ? `${ageDays}天前` : (ageDays <= 14 ? '约一两周前' : (ageDays <= 40 ? '约一个月前' : (ageDays <= 85 ? '约两三个月前' : '约四个月前(更早)'))))
-              : (ageDays <= 3 ? `${ageDays}天前` : (ageDays <= 14 ? '约一两周前' : (ageDays <= 45 ? '约一个月前' : '较早前')))
+            let relAgeTag
+            if (this.cfg.isR18Nat) {
+              const calDays = Math.round((localDayStart(nowTs) - localDayStart(rec.createdAt || nowTs)) / DAY)
+              relAgeTag = calDays <= 0
+                ? '今天早些时候'
+                : (calDays === 1
+                    ? '昨天'
+                    : (calDays === 2
+                        ? '前天'
+                        : (calDays === 3
+                            ? '3天前'
+                            : (calDays <= 14
+                                ? '约一两周前'
+                                : (calDays <= 40
+                                    ? '约一个月前'
+                                    : (calDays <= 85 ? '约两三个月前' : '约四个月前(更早)'))))))
+            } else {
+              const ageDays = Math.max(1, Math.round((nowTs - (rec.createdAt || nowTs)) / DAY))
+              relAgeTag = this.cfg.isR7
+                ? (ageDays <= 3 ? `${ageDays}天前` : (ageDays <= 14 ? '约一两周前' : (ageDays <= 40 ? '约一个月前' : (ageDays <= 85 ? '约两三个月前' : '约四个月前(更早)'))))
+                : (ageDays <= 3 ? `${ageDays}天前` : (ageDays <= 14 ? '约一两周前' : (ageDays <= 45 ? '约一个月前' : '较早前')))
+            }
             const timePrefix = isNatDateAsk
               ? `[${ymdWithWeek(rec.createdAt)}] `
               : (this.cfg.isR6 ? `[${relAgeTag}聊天] ` : '[过往聊天] ')
@@ -7641,21 +8716,45 @@ export class MnemonicEngine {
         }
       }
 
+      const dateToneGuardR18 = (this.cfg.isR18Nat && (effectiveMode === 'PROACTIVE_DUE' || isNatDateAsk))
+        ? '日期用自然口语（如“11月22号”），切勿照抄括号内YYYY-MM-DD格式；'
+        : ''
       let ruleHeader
       if (effectiveMode === 'PROACTIVE_DUE') {
-        ruleHeader = this.cfg.isR7
+        ruleHeader = this.cfg.isR18Nat
+          ? ('回应分寸：先自然接住话头，再用一两句话顺口点出下方【今日到期与约定】的今日正事（有两件则简明并提；直用原话具体事项、对象、金额及曾答应的搭配，切勿模糊指代或添未提品类；前期犹豫而后续已定下/寄出的只按最新定版说）。' + dateToneGuardR18 + '原话只提日期/星期未写具体早午晚时段的，勿擅自补成“今晚/中午”；对“前一晚别XX/提前备好XX”禁断言已做到；禁把“' + COMPANION + '当时回”当用户原话或推测结果。')
+          : (this.cfg.isR7
           ? '回应分寸：先自然接住眼前话头，再用一两句话把下方【今日到期与约定】里的今日到期正事顺口点出来（若列有两件今日到期正事则简明并提；务必直接使用原话里的具体事项词、对象、金额及你曾答应的搭配，切勿用“那件事/那杯”等模糊指代，也切勿添加原话未出现的品类词；若同一事项前期只是犹豫某备选而后续已明确寄出或定下最终物品，只按最新定下的物品说，绝不提早先放弃的念头）。对“前一晚别XX/提前备好XX”类事先叮嘱，严禁断言对方已经做到；严禁把“' + COMPANION + '当时回”的话当成用户原话，严禁推测未写的结果。'
           : (this.cfg.isR6
               ? '回应分寸：先自然接住眼前话头，再用一句话把下方【今日到期与约定】里这唯一一件今日正事顺口点出来（含具体对象、事项、金额/预算或你曾答应的搭配，绝不顺带提第二件支线旧事或饮品）。对原话里“前一晚别喝XX/提前备好XX”这类事先叮嘱，严禁断言对方昨晚已经做到（如禁说“昨晚没喝…”）；严禁追问“准备得怎么样”或次要准备细节办了没，严禁使用“你之前说/你提过…”把自己的建议或零碎细节归到对方名下，严禁推测原话未写的结果或附带细节。'
-              : '回应分寸：先自然接住眼前话头，再顺口把下方【今日到期与约定】里的事项点出来（务必点明具体人名、事项或你曾答应兑现的搭配细节，别含糊说成“那件事/那顿饭”）。严禁顺嘴推测原话未写的结果（如“应该寄到了吧”）或编造原话没有的物件细节。')
+              : '回应分寸：先自然接住眼前话头，再顺口把下方【今日到期与约定】里的事项点出来（务必点明具体人名、事项或你曾答应兑现的搭配细节，别含糊说成“那件事/那顿饭”）。严禁顺嘴推测原话未写的结果（如“应该寄到了吧”）或编造原话没有的物件细节。'))
       } else if (effectiveMode === 'HEDGE_UNCERTAIN') {
-        ruleHeader = this.cfg.isR7
+        ruleHeader = this.cfg.isR18Nat
+          ? ('回应分寸：下方【过往点滴参考】列出了此事前后说法不一、未定论或缺具体细节（品牌/价格/姓名/批次等）的记录。若确系所问同一事件，简明摆出两种说法或已知事实（人名店名逐字核准，句首“可/但”系连词非姓氏），坦诚说明“后来怎样/具体细节你没提过，我也拿不准”并请对方说说现状；' + dateToneGuardR18 + '核准原话否定词（勿把“没提”误说成“提过”），禁把“' + COMPANION + '当时回”当用户原话、禁单方拍板，对不上则直说记不清。')
+          : (this.cfg.isR7
           ? ('回应分寸：下方【过往点滴参考】按时间先后列出了关于此事尚无定论、前后说法不一或缺少所问具体细节（品牌/价格/姓名/批次等）的记录。若下方正是所问同一事件的两说或缺失细节，请把两种说法或已知事实简明摆出（复述原话人名与店名须逐字核准，注意“可/但+人名”句首的“可/但”是转折连词而非姓氏，切勿漏字改名！），并明确表示“后来到底怎样/具体牌子价格你没提过，我这也拿不准”，请对方说说现状；严禁把“' + COMPANION + '当时回”的建议当成用户自己说过的话复述，严禁替对方单方拍板，若片段与所问那次对不上则直接坦诚说记不清。' + (this.cfg.isR14 ? '严格核对原话中的否定词（如“没提/没说/没提过/不确定”），绝不可把“当时没提某事”误说成“对方又主动提了某事”！' : ''))
           : (this.cfg.isR6
               ? '回应分寸：下方【过往点滴参考】记录了关于此事尚无定论、前后说法不一或缺少对方所问具体细节（品牌/价格/姓名/批次等）的原话。若下方片段正是所问同一事件的两说或缺失细节，简明摆出原话并坦诚说明缺失/未定之处；若下方片段只是其他日期的旧事、与所问具体那次对不上，直接坦诚说记不清那次的具体情况，严禁报出无关旧信的月份日期或顺带提起无关旁枝细节，绝不替对方单方拍板、绝不猜名字或编造未写细节。'
-              : '回应分寸：下方【过往点滴参考】记录了关于此事尚无定论或前后不一的说法。请把看到的原话说法简明摆出，坦诚表示后续变化或未提及的部分你也拿不准，请对方自己说说现状；严禁替对方单方拍板、严禁断言“你没说过…”，也不要带出无关旁枝细节。')
+              : '回应分寸：下方【过往点滴参考】记录了关于此事尚无定论或前后不一的说法。请把看到的原话说法简明摆出，坦诚表示后续变化或未提及的部分你也拿不准，请对方自己说说现状；严禁替对方单方拍板、严禁断言“你没说过…”，也不要带出无关旁枝细节。'))
       } else {
         const hasVegMemR11 = Boolean(this.cfg.isR11 && memLines.some((l) => /(?:吃素|素食|全素)/.test(l)))
+        if (this.cfg.isR18Nat) {
+          const memBlobR18 = `${memLines.join(' ')} ${qStr}`
+          const hasStoryPromiseR18 = /(?:故事|接着编|往下编|往下续|续写|设定|答应|欠着|补上|回头补)/.test(memBlobR18)
+          const hasStandingR18 = kept.some((c) => c.isStandingRule) || memLines.some((l) => l.includes('双方互动约定'))
+          const hasPrivacyR18 = kept.some((c) => (c.tags || []).includes('私下保密') || c.recs?.some((r) => r.privacyGuard)) || memLines.some((l) => l.includes('私下保密'))
+          const hasCorrR18 = memLines.some((l) => l.includes('已更正'))
+          ruleHeader =
+            '回应分寸：严格按【过往点滴参考】中“用户：”原话事实自然回应（准确日期、口味忌口' +
+            (hasVegMemR11 ? '（吃素则配餐禁推任何荤腥肉汤）' : '') +
+            '、同菜/同类食材踩坑原因' +
+            (hasStoryPromiseR18 ? `、故事现行设定或${COMPANION}曾答应补写的画面（若曾答应补写某段描写，起头务必直接写出并点明补上之前欠的）` : '') +
+            '；若仅列现有食材而参考是无关菜品失误，直接给稳妥做法，勿扯无关旧失误，禁反推“以前囤过/买过”等未写背景）。纵使【当前的对话】前文提过，只要本句仍在敲定最终选择，仍须点明核心历史依据勿省略！' +
+            dateToneGuardR18 +
+            (hasCorrR18 ? '标【已更正/按最新为准】只答最新定版，禁提旧版或他人日期琐事；' : '禁顺带提其他亲友日期或琐事；') +
+            (hasStandingR18 ? '含【双方互动约定】须严守分寸（如约定期白天只简短谈正事不闲聊、守推荐范围）；' : '') +
+            (hasPrivacyR18 ? '含【私下保密】：①代拟群回复、对外转达或旁人在场时只用“最近忙”打圆场，禁写保密事由或地点；②私下帮筛照片/方案时明确劝阻避开含隐私项并点明曾说好不外传的原因。' : '')
+        } else {
         ruleHeader = this.cfg.isR7
           ? ((this.cfg.isR11 ? hasVegMemR11 : this.cfg.isR10)
               ? '回应分寸：下方【过往点滴参考】已筛出与当前话题直接相关的旧事与约束，请严格依据“用户：”原话中的具体事实自然回应（准确日期、口味忌口（如对方吃素则配餐禁推任何荤腥肉汤）、同一道菜或同类食材处理踩坑原因、故事现行设定或' + COMPANION + '曾答应补写并欠着的画面描写——若曾答应补写某段描写，本轮起头时务必直接写出该段画面并点明是补上之前欠的那段；若用户仅罗列现有食材而参考片段是无关菜品的调料失误，直接给稳妥做法即可，勿强扯无关旧菜失误，也绝不从原话反推“以前囤过/买过”等未写背景！）；哪怕【当前的对话】前几句刚提过相关提醒，只要用户本句仍在敲定最终选择，本轮仍须简明点出核心历史依据（如曾说好不外传的敏感信息、上次具体教训），勿因前文提过就省略！标有【已更正/按最新为准】的只答最新定版，绝不顺带提其他亲友的日期或琐事；若含【双方互动约定】须严格遵守分寸（如约定期内白天只简短谈正事不闲聊、遵守推荐范围）；若含【私下保密】：①代拟群回复、对外转达或旁人在场时，只用“最近忙”等中性理由打圆场，绝不写出保密事由或地点；②用户私下让你帮忙筛选照片/方案时，则要明确劝阻避开含隐私信息的那项并点明之前说好不外传的原因。'
@@ -7665,6 +8764,7 @@ export class MnemonicEngine {
           : (this.cfg.isR6
               ? '回应分寸：下方【过往点滴参考】已为你精准筛出与当前话题直接相关的唯一一组旧事，请结合时间远近在回应中自然用上其中的具体事实（如准确日期、口味忌口、不能外传的具体原因、过往做饭踩坑经验、故事现行设定或你欠着的描写）；标有【已更正/按最新为准】的只答最新定版结论，不必反问旧版，严禁顺带提起旧版误记对象或其他亲友的日期与琐事。若对方追问的某项具体价格、品牌、姓名、批次或后续决定在下方原话里确实没写明，务必在说出已知事实的同时坦诚点明“具体价格/牌子/名字你没提过，我记不清”，绝不猜测或张冠李戴；若涉及【私下保密】且当前是旁人在场、制止外传或代回群聊，只顺着帮打掩护，绝不在回复字面写出保密的具体敏感事由；严禁脱离原话推演未提及的日期或顺带提起信件里的无关支线小事。'
               : '回应分寸：下方【过往点滴参考】已为你精准筛出与当前话题直接相关的唯一一组旧事，请务必在回应中自然用上其中的具体事实（如准确日期、口味忌口、不能外传的具体原因、过往踩坑经验、故事现行设定或你欠着的描写）；标有【已更正/按最新为准】的直接采用最新定版，不必反问旧版。严禁脱离原话推演未提及的日期或顺带提起信件里的无关支线小事。')
+        }
       }
 
       const parts = [
@@ -7986,6 +9086,36 @@ export class MnemonicEngine {
       if (validIds.length > compactCap) validIds = validIds.slice(0, compactCap)
     }
     const primaryPickSet = new Set(rawIds.slice(0, useCompactR8 ? 3 : (this.cfg.isR7 ? 5 : 4)))
+    const top1PickTurnR18 = rawIds[0]
+    const top3PickSetR18 = new Set(rawIds.slice(0, 3))
+    const stage2PickedSet = new Set([...rawIds, ...rawDueIds])
+    const dlFwdMain = Boolean(this.cfg.isR17)
+
+    // R17 U1 / R18: Validate Stage-2 Evidence Card (link/must/avoid) deterministically against chosen evidence turns.
+    const r18MustTurns = this.cfg.isR18
+      ? [...validDueIds.slice(0, 2), ...validIds.filter((t) => !mainBuilt.standingRuleTurnSet.has(t)).slice(0, 3)]
+      : null
+    const vCard = (
+      this.cfg.isR17 &&
+      !useCompactR8 &&
+      (validIds.length > 0 || validDueIds.length > 0) &&
+      !(validDueIds.length === 0 && !mainBuilt.hasExplicitMainQuestion && rawIds.length === 0)
+    )
+      ? validateEvidenceCardR17({
+          selection,
+          evidenceRecs: [...validDueIds, ...validIds].map((t) => recByTurn.get(t)).filter(Boolean),
+          mustRecs: r18MustTurns ? r18MustTurns.map((t) => recByTurn.get(t)).filter(Boolean) : null,
+          qStr,
+          recentTurnsText: slices.activeTurns.slice(-3).map((t) => `${t.user || ''} ${t.assistant || ''}`).join('\n'),
+          activeIndex: slices.activeIndex,
+          totalActiveRecords: slices.activeRecords.length,
+          clockStr: clockContextLine(nowTs, { withLunar: true }),
+          deadlineForward: dlFwdMain,
+          requireQuestionDirectLink: Boolean(this.cfg.isR18),
+          strictMust: Boolean(this.cfg.isR18),
+        })
+      : { link: '', must: [], avoid: '', active: false }
+    const hasValidR17Card = Boolean(this.cfg.isR17 && vCard.active)
 
     const renderUnclippedTurn = (rec, cap, { isDue = false, isStanding = false, isTopPick = false } = {}) => {
       if (useCompactR8) {
@@ -7993,10 +9123,11 @@ export class MnemonicEngine {
           compactShort: false,
           bareLunarChu: true,
           multiAnchor: true,
+          deadlineForward: dlFwdMain,
         })
       }
-      const hintedU = inlineDateHintsV2((rec.user || '').replace(/\s+/g, ' ').trim(), rec.createdAt, { short: false, bareLunarChu: true })
-      const rawHintedA = rec.assistant ? inlineDateHintsV2(rec.assistant.replace(/\s+/g, ' ').trim(), rec.createdAt, { short: false, bareLunarChu: true }) : ''
+      const hintedU = inlineDateHintsV2((rec.user || '').replace(/\s+/g, ' ').trim(), rec.createdAt, { short: false, bareLunarChu: true, deadlineForward: dlFwdMain })
+      const rawHintedA = rec.assistant ? inlineDateHintsV2(rec.assistant.replace(/\s+/g, ' ').trim(), rec.createdAt, { short: false, bareLunarChu: true, deadlineForward: dlFwdMain }) : ''
       if (this.cfg.isR7) {
         // Preserve assistant context on primary/due/standing turns and compact secondary turns.
         const keepAsst = (
@@ -8020,11 +9151,13 @@ export class MnemonicEngine {
             ? `用户：${hintedU} / 我：${safeSliceNoMidDigit(effA, remA)}`
             : `用户：${hintedU}`
         }
+        if (this.cfg.isR16 && ((rec.user || '').replace(/\s+/g, ' ').trim().length <= cap) && hintedU.length <= cap + 64) return `用户：${hintedU}`
         const focusSrc = (isTopPick || keepAsst) ? rec.text : `用户：${rec.user || ''}`
         return focusTurnSnippet(focusSrc, cap, mainBuilt.qTerms, rec.createdAt, {
           compactShort: false,
           bareLunarChu: true,
           multiAnchor: true,
+          deadlineForward: dlFwdMain,
         })
       }
       const hintedA = rawHintedA
@@ -8041,7 +9174,13 @@ export class MnemonicEngine {
         compactShort: false,
         bareLunarChu: true,
         multiAnchor: true,
+        deadlineForward: dlFwdMain,
       })
+    }
+
+    const renderR17UserOnlyTrim = (rec) => {
+      const hintedU = inlineDateHintsV2((rec.user || '').replace(/\s+/g, ' ').trim(), rec.createdAt, { short: false, bareLunarChu: true, deadlineForward: dlFwdMain })
+      return `用户：${safeSliceNoMidDigit(hintedU, 90)}`
     }
 
     for (const [idx, t] of validDueIds.entries()) {
@@ -8063,6 +9202,12 @@ export class MnemonicEngine {
       ? (mainBuilt.isAgg ? (this.cfg.isR6 ? 380 : 420) : (totalPicked <= 5 ? 1050 : (totalPicked <= 7 ? 760 : 540)))
       : (mainBuilt.isAgg && this.cfg.isR6 ? 420 : 650)
 
+    const curDowR17 = ymdParts(nowTs).dow
+    const curIdxR17 = (curDowR17 + 6) % 7
+    const qLinkBgsR17 = hasValidR17Card
+      ? [...new Set(extractCharBigramsR17(`${qStr} ${vCard.link}`))].filter((bg) => !BOILERPLATE_GRAM_RE.test(bg))
+      : []
+
     for (const t of sortedIds) {
       const rec = recByTurn.get(t)
       if (!rec || chosenTurns.has(t)) continue
@@ -8072,7 +9217,24 @@ export class MnemonicEngine {
         const isRevoke = this.cfg.isR6 && STANDING_RULE_R6_REVOKE_RE.test(rec.text || '')
         const srLabel = isRevoke ? '互动约定·更新/解除' : '互动约定'
         const srCap = useCompactR8 ? (slices.isLongPersona ? 280 : 220) : (slices.isLongPersona ? 620 : 380)
-        standingRuleLines.push(`★[${srLabel}·${ymdWithWeek(rec.createdAt)}] ${renderUnclippedTurn(rec, srCap, { isStanding: true })}`)
+        let trimStandingR17 = false
+        if (hasValidR17Card && !this.cfg.isR18 && !stage2PickedSet.has(t) && !isRevoke && !rec.privacyGuard) {
+          const rTxt = rec.text || ''
+          const sharesEntity = qLinkBgsR17.some((bg) => rTxt.includes(bg))
+          if (!sharesEntity) {
+            const wdMatches = [...rTxt.matchAll(/(?:周|星期)([一二三四五六日天])/g)]
+            if (wdMatches.length > 0) {
+              const mentionsToday = wdMatches.some((mm) => WEEK_INDEX[mm[1]] === curIdxR17)
+              const weekendOk = /周末/.test(rTxt) && (curDowR17 === 0 || curDowR17 === 6)
+              const workdayOk = /工作日/.test(rTxt) && curDowR17 >= 1 && curDowR17 <= 5
+              if (!mentionsToday && !weekendOk && !workdayOk) trimStandingR17 = true
+            }
+          }
+        }
+        const srBody = trimStandingR17
+          ? renderR17UserOnlyTrim(rec)
+          : renderUnclippedTurn(rec, srCap, { isStanding: true })
+        standingRuleLines.push(`★[${srLabel}·${ymdWithWeek(rec.createdAt)}] ${srBody}`)
         continue
       }
       const tags = []
@@ -8090,12 +9252,20 @@ export class MnemonicEngine {
           ? (mainBuilt.isAgg ? 210 : (isTopPick ? 340 : 170))
           : (mainBuilt.isAgg ? 200 : (isTopPick ? 260 : 140))
       } else if (this.cfg.isR7) {
-        isTopPick = !mainBuilt.isAgg && primaryPickSet.has(t)
-        thisCap = slices.isLongPersona
-          ? (mainBuilt.isAgg ? 400 : (isTopPick ? 880 : 420))
-          : (mainBuilt.isAgg ? 380 : (isTopPick ? 450 : 240))
+        isTopPick = !mainBuilt.isAgg && (this.cfg.isR18 && slices.isLongPersona ? top3PickSetR18.has(t) : primaryPickSet.has(t))
+        if (this.cfg.isR18 && slices.isLongPersona) {
+          thisCap = mainBuilt.isAgg ? 440 : (t === top1PickTurnR18 ? 880 : (top3PickSetR18.has(t) ? 620 : 440))
+        } else {
+          thisCap = slices.isLongPersona
+            ? (mainBuilt.isAgg ? (this.cfg.isR16 ? 620 : 400) : (isTopPick ? 880 : (this.cfg.isR16 ? 620 : 420)))
+            : (mainBuilt.isAgg ? 380 : (isTopPick ? 450 : 240))
+        }
       }
-      chronoEntries.push(`${lineHead}${tagStr} ${renderUnclippedTurn(rec, thisCap, { isTopPick })}`)
+      const trimExtraR17 = hasValidR17Card && !this.cfg.isR18 && !stage2PickedSet.has(t) && !mainBuilt.isAgg && !isTopPick && !rec.privacyGuard
+      const entryBody = trimExtraR17
+        ? renderR17UserOnlyTrim(rec)
+        : renderUnclippedTurn(rec, thisCap, { isTopPick })
+      chronoEntries.push(`${lineHead}${tagStr} ${entryBody}`)
     }
 
     const recentKeepN = (useCompactR8 || this.cfg.isR11)
@@ -8129,7 +9299,17 @@ export class MnemonicEngine {
       }
     } else {
       headerLines.push(`你是伴侣“${COMPANION}”(${clockStr})。`)
-      if (dueTodayLines.length && mainBuilt.mainActiveDue) {
+      if (hasValidR17Card && !this.cfg.isR18) {
+        if (dueTodayLines.length && mainBuilt.mainActiveDue) {
+          headerLines.push('结合记忆自然回应：先接住眼下话头，再顺带把★[今日备忘]里今天确实到期的事项（含具体对象、数字、需带物件及原话细节）自然点明；不在★[今日备忘]里的其他旧事绝不说成今天要办；遵守★[互动约定]称呼/时段与[保密]边界。')
+        } else if (mainBuilt.hasExplicitMainQuestion) {
+          headerLines.push('结合记忆直接、完整作答：①若提问中的数字、日期、金额、数量或原因与【相关记忆】不符（非明确告知“刚改了”），先明确纠偏，勿顺着错数帮算、勿重述忌讳原话；②结合【作答核对】把该段原话紧邻的完整配套细节一并自然带出，专名按原话简称；有前后变动按最新有效情况作答；问日期时答准目标公历日期周几并带相对说法，未问日期勿报聊天日期；无后续记录的计划直说后续未知；③严格核对★[互动约定]触发门槛与例外前提（被问规则本身须说明例外，勿重提作废旧值）及[保密]边界（拒答时禁写保密数字）。')
+        } else if (vCard.link) {
+          headerLines.push('结合记忆温暖自然地回应：若眼下话头触发了【作答核对】中的事项，先自然提醒/带出并带齐【作答核对】里的配套细节（专名按原话简称），再接话；严格核对并遵守★[互动约定]称呼、时段边界与例外条款（未达门槛绝不提前破例）及[保密]要求（禁写保密数字）；无★[今日备忘]时勿把其他日期的事说成今天要办，也勿无故报日期。')
+        } else {
+          headerLines.push('结合记忆温暖自然地回应：若对方眼下话题、状态或打算与【相关记忆】直接相关，自然带出【作答核对】及原话里的完整关键细节（专名按原话简称）；严格核对并遵守★[互动约定]称呼、时段边界与例外条款（未达门槛绝不提前破例）及[保密]要求（禁写保密数字）；若纯属日常寒暄且无★[今日备忘]，温和接住情绪即可，勿把其他日期的事说成今天要办或无故报日期。')
+        }
+      } else if (dueTodayLines.length && mainBuilt.mainActiveDue) {
         headerLines.push(this.cfg.isR7
           ? '结合记忆自然回应：先接住眼下话头，再顺带把★[今日备忘]里今天确实到期的事项（含具体对象、金额/数字、需带物件及原话约定细节）自然点明；不在★[今日备忘]里的其他旧事绝不说成今天要办，未提及的后续进展或具体品类细节（如对方是否已到场、是否已完成附带约定、未写明的具体口味品种）切勿擅自假定；遵守★[互动约定]称呼/时段与[保密]边界。'
           : '结合记忆自然回应：先接住眼下话头，再顺带把★[今日备忘]的未办事项（含↳关联进展中的具体金额、物件、准备或担忧）提醒到位；若对方话里前提与记忆矛盾先明确纠偏（勿当新更正）；核对★[互动约定]的触发条件、例外条款（如本人先提/提前报备）及是否已到期解除，严守称呼/时段与[保密]边界，未发生结果勿断言，不在★[今日备忘]里的事勿说成今天到期。')
@@ -8160,6 +9340,7 @@ export class MnemonicEngine {
       }
       if (
         this.cfg.isR15 &&
+        !(this.cfg.isR17 && vCard.link) &&
         dueTodayLines.length === 0 &&
         qTrim.length <= 60 &&
         !/[?？]/.test(qTrim) &&
@@ -8191,7 +9372,32 @@ export class MnemonicEngine {
       parts.push(memSec)
       blockChars += memSec.length
     }
+    if (hasValidR17Card) {
+      const cardLines = []
+      if (vCard.link) cardLines.push(`·眼下话头对应：${vCard.link}（自然带出，别生硬复述）`)
+      if (vCard.must.length) cardLines.push(`·须一并说到：${vCard.must.join('；')}`)
+      if (vCard.avoid) cardLines.push(`·记忆未写、勿补：${vCard.avoid}`)
+      if (cardLines.length) {
+        const cardSec = '【作答核对】\n' + cardLines.join('\n')
+        parts.push(cardSec)
+        blockChars += cardSec.length
+      }
+    }
     if (recentText) parts.push(recentText)
+    if (hasValidR17Card) {
+      let footerLine
+      if (this.cfg.isR18) {
+        footerLine = mainBuilt.isAgg
+          ? '（提醒：只依据上面已写明的事实按条完整列清、不漏项；记忆未写的具体价格、公历换算日期、原因、他人想法或后续结果切勿脑补；日期用口语表达，勿照抄括号内的YYYY-MM-DD格式。）'
+          : '（提醒：只依据上面已写明的事实把关联细节完整答清；记忆未写的具体价格、公历换算日期、原因、他人想法或后续结果切勿脑补，只有计划无事后记录的如实说明后续未记录；日期用口语表达，勿照抄括号内的YYYY-MM-DD格式。）'
+      } else {
+        const sentCap = slices.isLongPersona ? 4 : 3
+        footerLine = mainBuilt.isAgg
+          ? '（只用上面写明的事实；价格/日期/原因/他人想法/后续结果记忆没写就不补，宁可不说；按条说清不漏项。）'
+          : `（只用上面写明的事实；价格/日期/原因/他人想法/后续结果记忆没写就不补，宁可不说；口语短答，一般不超过${sentCap}句。）`
+      }
+      parts.push(footerLine)
+    }
     const prompt = parts.join('\n\n')
 
     return {
@@ -8613,6 +9819,7 @@ export class MnemonicEngine {
             ? `用户：${hintedU} / 我：${safeSliceNoMidDigit(effA, remA)}`
             : `用户：${hintedU}`
         }
+        if (this.cfg.isR16 && ((rec.user || '').replace(/\s+/g, ' ').trim().length <= cap) && hintedU.length <= cap + 64) return `用户：${hintedU}`
         const focusSrc = (isTopPick || keepAsst) ? rec.text : `用户：${rec.user || ''}`
         return focusTurnSnippet(focusSrc, cap, ctx.mainBuilt.qTerms, rec.createdAt, {
           compactShort: false,
@@ -8652,7 +9859,7 @@ export class MnemonicEngine {
         const tagStr = tags.length ? `[${tags.join('·')}]` : ''
         const isTopPick = !ctx.mainBuilt.isAgg && primaryPickSet.has(t)
         const thisCap = ctx.slices.isLongPersona
-          ? (ctx.mainBuilt.isAgg ? 400 : (isTopPick ? 880 : 420))
+          ? (ctx.mainBuilt.isAgg ? (this.cfg.isR16 ? 620 : 400) : (isTopPick ? 880 : (this.cfg.isR16 ? 620 : 420)))
           : (ctx.mainBuilt.isAgg ? 380 : (isTopPick ? 480 : 240))
         chronoEntries.push(`·[${ymdWithWeek(rec.createdAt)}]${tagStr} ${renderUnclippedR10(rec, thisCap, { isTopPick })}`)
       }

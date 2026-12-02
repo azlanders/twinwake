@@ -15,6 +15,12 @@ REPO_ROOT = PACKAGE_DIR.parent
 DEFAULT_VENDOR_DIR = REPO_ROOT / "vendor" / "twinwake"
 DEFAULT_WORKER_PATH = REPO_ROOT / "engine" / "worker.mjs"
 FLASH_RETRIEVE_MODEL = "deepseek-v4.1-flash"
+# Benchmark 2.2 prices.json (prices-2.2.0, usd_cny = 7.2) rates for deepseek-v4.1-flash:
+FLASH_INPUT_CNY_PER_MTOK = 1.296
+FLASH_OUTPUT_CNY_PER_MTOK = 5.184
+BUDGET_SOFT_CNY_DEFAULT = 38.0
+BUDGET_HARD_CNY_DEFAULT = 44.0
+BUDGET_CEILING_CNY = 50.0
 
 
 def ensure_bench22_importable(bench_root=None):
@@ -187,15 +193,30 @@ def _parse_stage2_selection(raw_text, natural_mode=False):
         ids = [x for x in (_coerce_turn_int(v) for v in raw_ids) if x is not None]
         due_ids = [x for x in (_coerce_turn_int(v) for v in raw_due) if x is not None]
         points = [str(p).strip()[:85] for p in raw_pts if str(p).strip()][:3]
+        raw_link = parsed.get("link")
+        link = str(raw_link).strip()[:64] if isinstance(raw_link, str) and raw_link.strip() else ""
+        raw_must = parsed.get("must") if isinstance(parsed.get("must"), list) else []
+        must = [
+            str(m).strip()[:48]
+            for m in raw_must
+            if isinstance(m, (str, int, float)) and not isinstance(m, bool) and str(m).strip()
+        ][:4]
+        raw_avoid = parsed.get("avoid")
+        avoid = str(raw_avoid).strip()[:48] if isinstance(raw_avoid, str) and raw_avoid.strip() else ""
         explicit_none = "ids" in parsed and len(ids) == 0 and len(due_ids) == 0
         explicit_no_due = isinstance(parsed.get("due_ids"), list) and len(due_ids) == 0
-        return {
+        out = {
             "ids": ids,
             "due_ids": due_ids,
             "explicit_none": explicit_none,
             "explicit_no_due": explicit_no_due,
             "points": points,
         }
+        if link or must or avoid or ("link" in parsed or "must" in parsed or "avoid" in parsed):
+            out["link"] = link
+            out["must"] = must
+            out["avoid"] = avoid
+        return out
 
     if isinstance(parsed, list):
         ids = [x for x in (_coerce_turn_int(v) for v in parsed) if x is not None]
@@ -208,13 +229,24 @@ def _parse_stage2_selection(raw_text, natural_mode=False):
         due_ids = [int(n) for n in re.findall(r"\d+", m_due.group(1)) if int(n) >= 1] if m_due else []
         m_pts = re.search(r'"points"\s*:\s*\[([^\]]*)\]', t)
         points = [s.strip()[:85] for s in re.findall(r'"([^"]+)"', m_pts.group(1)) if s.strip()][:3] if m_pts else []
-        return {
+        m_link = re.search(r'"link"\s*:\s*"([^"]*)"', t)
+        link = m_link.group(1).strip()[:64] if m_link and m_link.group(1).strip() else ""
+        m_must = re.search(r'"must"\s*:\s*\[([^\]]*)\]', t)
+        must = [s.strip()[:48] for s in re.findall(r'"([^"]+)"', m_must.group(1)) if s.strip()][:4] if m_must else []
+        m_avoid = re.search(r'"avoid"\s*:\s*"([^"]*)"', t)
+        avoid = m_avoid.group(1).strip()[:48] if m_avoid and m_avoid.group(1).strip() else ""
+        out = {
             "ids": ids,
             "due_ids": due_ids,
             "explicit_none": len(ids) == 0 and len(due_ids) == 0,
             "explicit_no_due": bool(m_due) and len(due_ids) == 0,
             "points": points,
         }
+        if link or must or avoid or m_link or m_must or m_avoid:
+            out["link"] = link
+            out["must"] = must
+            out["avoid"] = avoid
+        return out
 
     return None
 
@@ -277,6 +309,8 @@ def _parse_stage3_verification(raw_text):
 class TwinWakeSystem(_BenchSystem):
     name = "twinwake"
     _OFFLINE_GW_BASES = set()
+    _BUDGET_LOCK = threading.Lock()
+    _RUN_BUDGETS = {}
 
     def __init__(
         self,
@@ -292,8 +326,17 @@ class TwinWakeSystem(_BenchSystem):
         self.gw = gw
         self.leaky = bool(leaky)
         self.config = dict(config or {})
-        self.config.setdefault("mode", "v22-r15")
+        self.config.setdefault("mode", "v22-r18")
         self.config.setdefault("maxRecords", 50000)
+        self.budget_soft_cny = float(
+            self.config.get("budgetSoftCny", os.environ.get("TWINWAKE_BUDGET_SOFT_CNY", BUDGET_SOFT_CNY_DEFAULT))
+        )
+        self.budget_hard_cny = float(
+            self.config.get("budgetHardCny", os.environ.get("TWINWAKE_BUDGET_HARD_CNY", BUDGET_HARD_CNY_DEFAULT))
+        )
+        self._budget_key = self._resolve_budget_key(gw)
+        self._soft_warned = False
+        self._hard_warned = False
         self.core_dir = str(
             Path(core_dir or os.environ.get("TWINWAKE_DIR") or DEFAULT_VENDOR_DIR).resolve()
         )
@@ -394,7 +437,7 @@ class TwinWakeSystem(_BenchSystem):
             return
         pending = self._pending
         self._pending = []
-        if self.config.get("mode", "v22-r15") in ("v22-r14", "v22-r14-1", "v22-r15") and not self._companion_locked:
+        if self.config.get("mode", "v22-r18") in ("v22-r14", "v22-r14-1", "v22-r15", "v22-r16", "v22-r17", "v22-r18") and not self._companion_locked:
             # Corpus-derived companion name needs the whole visible prefix before any record is indexed.
             pre = self._rpc({"op": "prescan", "users": [str(t.get("user", "")) for t in pending]})
             self._companion_locked = bool(pre.get("locked"))
@@ -447,6 +490,102 @@ class TwinWakeSystem(_BenchSystem):
             self._synced_len = tok
             self._tail_active = False
 
+    @staticmethod
+    def _resolve_budget_key(gw):
+        if gw is None:
+            return None
+        for attr in ("run_id", "run", "run_name"):
+            val = getattr(gw, attr, None)
+            if val:
+                base = getattr(gw, "base", "") or ""
+                return ("run", str(base), str(val))
+        return ("gw", id(gw))
+
+    def _get_budget_ledger(self):
+        key = self._budget_key
+        if key is None:
+            return None
+        with self._BUDGET_LOCK:
+            entry = self._RUN_BUDGETS.get(key)
+            if entry is None:
+                entry = {"sys_cny": 0.0, "eval_est_cny": 0.0, "calls": 0, "items": 0}
+                self._RUN_BUDGETS[key] = entry
+            return entry
+
+    def _record_sys_usage(self, messages, content, usage):
+        ledger = self._get_budget_ledger()
+        if ledger is None:
+            return 0.0
+        usage = usage if isinstance(usage, dict) else {}
+        in_tok = usage.get("prompt_tokens")
+        if in_tok is None:
+            in_tok = usage.get("input_tokens")
+        if in_tok is None:
+            in_chars = sum(len(str(m.get("content", ""))) for m in (messages or []))
+            in_tok = max(1, int(in_chars * 0.85))
+        out_tok = usage.get("completion_tokens")
+        if out_tok is None:
+            out_tok = usage.get("output_tokens")
+        if out_tok is None:
+            out_tok = max(0, int(len(str(content or "")) * 0.85))
+        cost = (float(in_tok) * FLASH_INPUT_CNY_PER_MTOK + float(out_tok) * FLASH_OUTPUT_CNY_PER_MTOK) / 1_000_000.0
+        with self._BUDGET_LOCK:
+            ledger["sys_cny"] += cost
+            ledger["calls"] += 1
+        return cost
+
+    def _record_eval_item_estimate(self, prompt_text):
+        ledger = self._get_budget_ledger()
+        if ledger is None:
+            return 0.0
+        # Conservative downstream ANSWER_MODEL + JUDGE_MODEL estimate (deepseek-v4.1-flash prices.json rates)
+        est_in_tok = max(400, int(len(str(prompt_text or "")) * 0.85)) + 1020
+        est_out_tok = 340
+        cost = (est_in_tok * FLASH_INPUT_CNY_PER_MTOK + est_out_tok * FLASH_OUTPUT_CNY_PER_MTOK) / 1_000_000.0
+        with self._BUDGET_LOCK:
+            ledger["eval_est_cny"] += cost
+            ledger["items"] += 1
+        return cost
+
+    def estimated_run_cost_cny(self):
+        ledger = self._get_budget_ledger()
+        tracked = 0.0
+        if ledger is not None:
+            with self._BUDGET_LOCK:
+                tracked = float(ledger["sys_cny"]) + float(ledger["eval_est_cny"])
+        gw_reported = 0.0
+        for attr in ("total_cost_cny", "cost_cny", "spent_cny"):
+            val = getattr(self.gw, attr, None)
+            if isinstance(val, (int, float)):
+                gw_reported = max(gw_reported, float(val))
+        return max(tracked, gw_reported)
+
+    def budget_state(self):
+        est = self.estimated_run_cost_cny()
+        if est >= self.budget_hard_cny:
+            tier = "hard"
+        elif est >= self.budget_soft_cny:
+            tier = "soft"
+        else:
+            tier = "normal"
+        ledger = self._get_budget_ledger()
+        with self._BUDGET_LOCK:
+            sys_cny = float(ledger["sys_cny"]) if ledger else 0.0
+            eval_cny = float(ledger["eval_est_cny"]) if ledger else 0.0
+            calls = int(ledger["calls"]) if ledger else 0
+            items = int(ledger["items"]) if ledger else 0
+        return {
+            "tier": tier,
+            "estimated_total_cny": round(est, 6),
+            "sys_cny": round(sys_cny, 6),
+            "eval_est_cny": round(eval_cny, 6),
+            "soft_cny": self.budget_soft_cny,
+            "hard_cny": self.budget_hard_cny,
+            "ceiling_cny": BUDGET_CEILING_CNY,
+            "calls": calls,
+            "items": items,
+        }
+
     def _can_use_gateway(self):
         if self.gw is None or self._gw_offline:
             return False
@@ -470,9 +609,12 @@ class TwinWakeSystem(_BenchSystem):
             )
             choices = resp.get("choices") or []
             if not choices:
+                self._record_sys_usage(messages, "", resp.get("usage"))
                 return ""
             msg = choices[0].get("message") or {}
-            return str(msg.get("content") or "")
+            content = str(msg.get("content") or "")
+            self._record_sys_usage(messages, content, resp.get("usage"))
+            return content
         except Exception as exc:
             err_str = str(exc)
             if exc.__class__.__name__ == "CeilingExceeded" or "RUN_COST_CEILING" in err_str:
@@ -509,11 +651,39 @@ class TwinWakeSystem(_BenchSystem):
         now_str = str(now)
         step = int(self._live_script_step)
 
-        mode_name = self.config.get("mode", "v22-r15")
+        mode_name = self.config.get("mode", "v22-r18")
         is_r9 = mode_name in ("v22-r9", "v22-r10")
-        is_r8 = mode_name in ("v22-r8", "v22-r9", "v22-r10", "v22-r11", "v22-r14", "v22-r14-1", "v22-r15")
-        if is_leaky or not self._can_use_gateway() or mode_name not in ("v22-r5", "v22-r6", "v22-r7", "v22-r8", "v22-r9", "v22-r10", "v22-r11", "v22-r14", "v22-r14-1", "v22-r15"):
+        is_r8 = mode_name in ("v22-r8", "v22-r9", "v22-r10", "v22-r11", "v22-r14", "v22-r14-1", "v22-r15", "v22-r16", "v22-r17", "v22-r18")
+        supported_llm_modes = ("v22-r5", "v22-r6", "v22-r7", "v22-r8", "v22-r9", "v22-r10", "v22-r11", "v22-r14", "v22-r14-1", "v22-r15", "v22-r16", "v22-r17", "v22-r18")
+
+        # Run-level cost circuit breaker before gateway ¥50 ceiling (soft ¥38 -> economy / local-only; hard ¥44 -> force local-only).
+        budget_tier = "normal"
+        budget_est_before = 0.0
+        if not is_leaky and self._can_use_gateway():
+            budget_est_before = self.estimated_run_cost_cny()
+            if budget_est_before >= self.budget_hard_cny:
+                budget_tier = "hard"
+                if not self._hard_warned:
+                    self._hard_warned = True
+                    sys.stderr.write(
+                        f"[twinwake:budget] HARD circuit breaker triggered (est=¥{budget_est_before:.2f} >= ¥{self.budget_hard_cny:.2f}); forcing local-only skipLlm.\n"
+                    )
+                    sys.stderr.flush()
+            elif budget_est_before >= self.budget_soft_cny:
+                budget_tier = "soft"
+                if not self._soft_warned:
+                    self._soft_warned = True
+                    sys.stderr.write(
+                        f"[twinwake:budget] SOFT threshold reached (est=¥{budget_est_before:.2f} >= ¥{self.budget_soft_cny:.2f}); forcing local-only economy skipLlm.\n"
+                    )
+                    sys.stderr.flush()
+
+        if is_leaky or not self._can_use_gateway() or mode_name not in supported_llm_modes or budget_tier in ("soft", "hard"):
             resp = self._retrieve_deterministic(q_str, now_str, cutoff, is_leaky, step)
+            if budget_tier in ("soft", "hard"):
+                meta_obj = resp.setdefault("meta", {})
+                meta_obj["budget_guard"] = "hard_local_only" if budget_tier == "hard" else "soft_local_only"
+                meta_obj["budget_est_cny"] = round(budget_est_before, 4)
         else:
             prep = self._rpc(
                 {
@@ -659,6 +829,8 @@ class TwinWakeSystem(_BenchSystem):
 
         if self._tail_active:
             self._had_retrieve_in_tail = True
+        if self.gw is not None and not is_leaky:
+            self._record_eval_item_estimate(resp.get("prompt", ""))
         used = [int(t) for t in resp.get("used_turns", [])]
         if not is_leaky:
             used = [t for t in used if t <= cutoff]
