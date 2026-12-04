@@ -13,4 +13,4 @@ Hybrid conversational memory library (`--system twinwake`).
 
 MIT
 
-不建议下载1.8.0版本 因为是3天搓出来的做题区
+不建议下载1.8.1版本 因为是3天搓出来的做题区
