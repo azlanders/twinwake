@@ -14,3 +14,5 @@ Hybrid conversational memory library (`--system twinwake`).
 MIT
 
 不建议下载1.8.1版本 因为是3天搓出来的做题区
+理论上过一个星期我会搓出来一个性能和成本和速度都超过的v2.0重构 
+用于我自己搓的qqbot系统
